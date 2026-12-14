@@ -13,7 +13,7 @@ Selfie → caricature that exaggerates what is distinctive about the face (vs a 
 - `js/warp.js`: TPS backward map on a 96×120 grid; head rings only above the jaw (lower rings smeared shoulders into "wings"); body shrink `1 - 0.3*(head-1)`; framing.
 - `js/render.js`: WebGL2. Kuwahara + XDoG + silhouette once in photo space, then one mesh pass per change; styles 0 ink, 1 pop (emotion-coloured halftone), 2 pencil, 3 photo; photo edges fade into paper.
 - `data/facespace.{json,bin}`: built by `tools/extract_landmarks.py` + `tools/fit_facespace.py` from FairFace (50,055 faces detected, 38,327 used). `tools/.venv` and `tools/.cache` are gitignored.
-- `worker/`: `caricature-brain` Cloudflare Worker (vaibhavpro9210 account), POST `/notes` with numbers only, whitelisted into facts, Workers AI cascade; KV `LIMITS` 30/IP/day, 400 global/day. `NOTES_URL` in `js/app.js` points at it; the page falls back to built-in notes if it is down.
+- `worker/`: `caricature-brain` Cloudflare Worker (vaibhavpro9210 account), POST `/notes` with numbers only, whitelisted into facts, Workers AI cascade; KV `LIMITS` 30/IP/day, 400 global/day. `NOTES_URL` in `js/app.js` points at it; the page falls back to built-in notes if it is down. **Not deployed yet** (wrangler login expired): `npx wrangler@4.156.0 kv namespace create LIMITS` → id into `wrangler.toml`, `npx wrangler@4.156.0 secret put IP_SALT`, `npx wrangler@4.156.0 deploy`.
 - `samples/`: 4 Magnific-generated faces (not real people) + `samples.json`.
 
 ## Gotchas
