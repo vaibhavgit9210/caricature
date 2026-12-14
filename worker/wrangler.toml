@@ -1,0 +1,16 @@
+name = "caricature-brain"
+main = "worker.js"
+compatibility_date = "2026-07-01"
+
+[ai]
+binding = "AI"
+
+[[kv_namespaces]]
+binding = "LIMITS"
+id = "REPLACE_WITH_KV_ID"   # npx wrangler kv namespace create LIMITS
+
+# Secrets (npx wrangler secret put <NAME>; never in this file):
+#   IP_SALT        - random string mixed into IP hashes for rate-limit keys
+#   GROQ_API_KEY   - OPTIONAL; tried first when present
+#   GEMINI_API_KEY - OPTIONAL; tried second when present
+# Without the optional keys it runs on Cloudflare Workers AI (free tier, no key).

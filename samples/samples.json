@@ -1,0 +1,22 @@
+[
+ {
+  "file": "laugh.jpg",
+  "thumb": "laugh-thumb.jpg",
+  "title": "Laughing"
+ },
+ {
+  "file": "surprise.jpg",
+  "thumb": "surprise-thumb.jpg",
+  "title": "Surprised"
+ },
+ {
+  "file": "anger.jpg",
+  "thumb": "anger-thumb.jpg",
+  "title": "Scowling"
+ },
+ {
+  "file": "sad.jpg",
+  "thumb": "sad-thumb.jpg",
+  "title": "Sad"
+ }
+]

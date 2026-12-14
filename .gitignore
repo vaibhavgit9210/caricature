@@ -1,0 +1,7 @@
+.DS_Store
+tools/.venv/
+tools/.cache/
+worker/.wrangler/
+node_modules/
+*.pyc
+__pycache__/
