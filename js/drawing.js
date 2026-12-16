@@ -19,9 +19,8 @@ const EYES = [
 const BROWS = [[[70, 63, 105, 66, 107], [46, 53, 52, 65, 55]], [[300, 293, 334, 296, 336], [276, 283, 282, 295, 285]]];
 const LIP_UP = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291], LIP_LO = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291];
 const IN_UP = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308], IN_LO = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308];
-// Cheek to cheek under the chin, and the zone a beard or stubble covers.
+// Cheek to cheek under the chin.
 const JAW = [234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397, 288, 361, 323, 454];
-const BEARD_JAW = [132, 58, 172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397, 288, 361];
 
 const dist = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 const lerp = (a, b, t) => [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
@@ -86,13 +85,6 @@ export function prepareDrawing(photo, mask, pts) {
   const cheek = (ls) => median(ls.flatMap((l) => patch(P[l], r2)).map((i) => Lc[i]));
   const dl = cheek([280, 330, 425]) - cheek([50, 101, 205]);
   const light = Math.abs(dl) < 3 ? 0 : Math.sign(dl);         // +1: from the image's right
-  // Stubble and moustache: how much darker the beard zone is than the cheek above it, on the lit side
-  // (on the shadow side the jaw is dark anyway).
-  const zone = (ps) => median(ps.flatMap((p) => patch(p, r2)).map((i) => Lc[i]));
-  const clamp01 = (x) => Math.max(0, Math.min(1, x));
-  const side = light > 0 ? [[377, 397, 152, 175], [280, 425]] : light < 0 ? [[148, 172, 152, 175], [50, 205]] : [[152, 175, 199, 148, 377], [50, 280, 205, 425]];
-  const stubble = clamp01((cheek(side[1]) - zone(side[0].map((l) => P[l])) - 6) / 18);
-  const moustache = clamp01((skin[0] - zone([lerp(P[2], P[0], 0.5), lerp(P[98], P[61], 0.5), lerp(P[327], P[291], 0.5)]) - 8) / 16);
 
   // Polygons, rasterised: the face (always skin below the brows), the features (left out of the shading).
   const raster = (polys, grow = 0) => {
@@ -133,13 +125,14 @@ export function prepareDrawing(photo, mask, pts) {
     }
   }
   for (let pass = 0; pass < 2; pass++) cls = majority(cls, w, h);
-  // The skin's colour where the light falls (its 75th percentile of lightness on the face): an artist
-  // paints a skin's own colour and lays the shadows over it. The median, half of it in shade, made
-  // every face in the drawing darker than in its photo.
+  // The skin's own colour where the light falls (the 88th percentile of the face's skin lightness, at
+  // most 15 above its median, so a shine cannot set it): an artist paints a skin's colour and lays the
+  // shadows over it. The median, half of it in shade, drew every test face darker than its photo.
   const lit = [];
   for (let i = 0; i < n; i++) if (face[i] && cls[i] === 1 && !feat[i]) lit.push(Lc[i]);
   lit.sort((a, b) => a - b);
-  const skinLit = lit.length > 50 ? [Math.max(skin[0], lit[Math.floor(lit.length * 0.75)]), skin[1], skin[2]] : skin;
+  const skinLit = lit.length > 50
+    ? [Math.max(skin[0], Math.min(lit[lit.length >> 1] + 15, lit[Math.floor(lit.length * 0.88)])), skin[1], skin[2]] : skin;
 
   const reg = new Uint8Array(n * 4);
   for (let i = 0; i < n; i++) { const v = cls[i]; reg[i * 4] = v === 1 ? 255 : 0; reg[i * 4 + 1] = v === 2 ? 255 : 0; reg[i * 4 + 2] = v === 3 ? 255 : 0; reg[i * 4 + 3] = 255; }
@@ -166,7 +159,7 @@ export function prepareDrawing(photo, mask, pts) {
   const lipL = [0.6 * lips[0] + 0.4 * skin[0], 0.75 * lips[1] + 0.25 * skin[1], 0.75 * lips[2] + 0.25 * skin[2]];
   const irisL = iris;
   const look = {
-    hasHair: !!hair, hasCloth: !!cloth, light, stubble, moustache,
+    hasHair: !!hair, hasCloth: !!cloth, light,
     skin: [shift(sk, -13, 1.12, 3, 2), sk, shift(sk, 9, 0.9, 0, 2)].map(rgb01),
     hair: [shift(hairL, -9, 0.9), hairL, shift(hairL, 20, 0.8, -1, -5)].map(rgb01),
     cloth: [shift(clothL, -15, 1.05), clothL, shift(clothL, 10, 0.92)].map(rgb01),
@@ -174,7 +167,7 @@ export function prepareDrawing(photo, mask, pts) {
     css: {
       ink: css(ink), hairDark: css(shift(hairL, -14, 0.9)), hairLight: css(shift(hairL, 26, 0.7, -1, -6)), shadow: css(shift(sk, -22, 1.2, 4, 2), 0.5),
       light: css(shift(sk, 24, 0.5), 0.55), blush: css([sk[0] - 4, sk[1] + 16, sk[2] + 4], 0.16),
-      brow: css(shift(hair || shift(sk, -40, 0.5), -6, 0.8)), stubble: css(shift(hair || shift(sk, -35, 0.6), -4), 0.2),
+      brow: css(shift(hair || shift(sk, -40, 0.5), -6, 0.8)),
       white: css([Math.max(88, sk[0] + 30), 1, 5]), iris: css(shift(irisL, 4, 1.25)), irisDark: css(shift(irisL, -14, 1.1)),
       lips: css(lipL), lipsDark: css(shift(lipL, -9, 1.1, 2)), mouth: css([16, 22, 10]), teeth: css([93, 1, 6]),
     },
@@ -256,16 +249,6 @@ export function drawFace(g, P0, irises, prep, aus, push = null) {
 
   // Skin: a little colour in the cheeks.
   softDot(g, P[205], fh * 0.085, C.blush); softDot(g, P[425], fh * 0.085, C.blush);
-
-  // Stubble and moustache, as a light stipple: they change a likeness more than any line.
-  if (prep.look.stubble > 0.15) {
-    const zone = [...BEARD_JAW.map((l) => P[l]), lerp(P[291], P[361], 0.25), P[2], lerp(P[61], P[132], 0.25)];
-    stipple(g, zone, [...LIP_UP, ...[...LIP_LO].reverse()].map((l) => P[l]), Math.round(prep.look.stubble * 2600), lw * 0.17, C.stubble);
-  }
-  if (prep.look.moustache > 0.25) {
-    const mo = [P[61], lerp(P[129], P[61], 0.4), lerp(P[2], P[0], 0.25), lerp(P[358], P[291], 0.4), P[291], P[267], P[0], P[37]];
-    stipple(g, mo, [], Math.round(prep.look.moustache * 1500), lw * 0.2, C.stubble);
-  }
 
   // Expression lines, drawn from the Action Units: the cues viewers read the expression by.
   const ink = (pts, w0, w1, a = 1, o) => { g.globalAlpha = a; g.fillStyle = C.ink; inkLine(g, pts, w0, w1, o); g.globalAlpha = 1; };
@@ -580,24 +563,3 @@ function softDot(g, c, r, color) {
   g.fillStyle = gr; g.beginPath(); g.arc(c[0], c[1], r, 0, Math.PI * 2); g.fill();
 }
 
-// Dots scattered inside `zone` but outside `hole`, from a fixed seed so a redraw does not shimmer.
-function stipple(g, zone, hole, count, r, color) {
-  let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-  for (const p of zone) { x0 = Math.min(x0, p[0]); y0 = Math.min(y0, p[1]); x1 = Math.max(x1, p[0]); y1 = Math.max(y1, p[1]); }
-  let seed = 7;
-  const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
-  g.fillStyle = color;
-  for (let i = 0; i < count; i++) {
-    const p = [x0 + rnd() * (x1 - x0), y0 + rnd() * (y1 - y0)], s = r * (0.6 + rnd() * 0.8);
-    if (!inside(p, zone) || inside(p, hole)) continue;
-    g.fillRect(p[0] - s / 2, p[1] - s / 2, s, s);
-  }
-}
-function inside(p, poly) {
-  let c = false;
-  for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
-    const a = poly[i], b = poly[j];
-    if ((a[1] > p[1]) !== (b[1] > p[1]) && p[0] < ((b[0] - a[0]) * (p[1] - a[1])) / (b[1] - a[1]) + a[0]) c = !c;
-  }
-  return c;
-}

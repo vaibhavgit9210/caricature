@@ -323,7 +323,8 @@ export class FaceSpace {
           case 'noseLength': case 'philtrum': {
             const [a0, a1] = f.id === 'noseLength' ? [168, 2] : [2, 0], v0 = Math.max(V[a0], V[145], V[374]);
             const t = clamp01((V[l] - v0) / (V[a1] - v0)), give = clamp01((V[l] - V[14]) / (V[152] - V[14]));
-            dv[l] += m * (V[a1] - V[a0]) * t * (1 - 0.5 * give); break;
+            const shift = m * (V[a1] - V[a0]), back = Math.sign(m) * Math.min(0.5 * Math.abs(shift), 0.3 * (V[152] - V[14]));
+            dv[l] += shift * t - back * give; break;
           }
           case 'chinLength':     // below the lower lip, stretched or squashed
             if (V[l] > V[17]) dv[l] += m * (V[l] - V[17]);
@@ -357,6 +358,12 @@ export class FaceSpace {
       }
       return { id: f.id, word: f.pct >= 0.5 ? f.high : f.low, amount: m };
     });
+    // However the pushes combine, the nose stays above the mouth and the mouth above the chin: each
+    // gap keeps at least 40% of its height (Wild once put the mouth on the nose).
+    for (const [a, b] of [[2, 0], [17, 152]]) {
+      const lack = 0.4 * (V[b] - V[a]) - (V[b] + dv[b] - V[a] - dv[a]);
+      if (lack > 0) for (let l = 0; l < N; l++) if (V[l] >= V[b] - 1e-9) dv[l] += lack;
+    }
     for (let l = 0; l < N; l++) {
       out[l] = [out[l][0] + (du[l] * rt[0] + dv[l] * dn[0]) * h, out[l][1] + (du[l] * rt[1] + dv[l] * dn[1]) * h];
     }
