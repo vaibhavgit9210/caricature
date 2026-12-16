@@ -13,7 +13,7 @@ Selfie → caricature that exaggerates what is distinctive about the face (vs a 
 - `js/warp.js`: TPS backward map on a 96×120 grid; head rings only above the jaw (lower rings smeared shoulders into "wings"); body shrink `1 - 0.3*(head-1)`; framing.
 - `js/render.js`: WebGL2. Kuwahara + XDoG + silhouette once in photo space, then one mesh pass per change; styles 0 ink, 1 pop (emotion-coloured halftone), 2 pencil, 3 photo; photo edges fade into paper.
 - `data/facespace.{json,bin}`: built by `tools/extract_landmarks.py` + `tools/fit_facespace.py` from FairFace (50,055 faces detected, 38,327 used). `tools/.venv` and `tools/.cache` are gitignored.
-- `worker/`: `caricature-brain` Cloudflare Worker (vaibhavpro9210 account), POST `/notes` with numbers only, whitelisted into facts, Workers AI cascade; KV `LIMITS` 30/IP/day, 400 global/day. `NOTES_URL` in `js/app.js` points at it; the page falls back to built-in notes if it is down. **Not deployed yet** (wrangler login expired): `npx wrangler@4.156.0 kv namespace create LIMITS` → id into `wrangler.toml`, `npx wrangler@4.156.0 secret put IP_SALT`, `npx wrangler@4.156.0 deploy`.
+- `worker/`: `caricature-brain` Cloudflare Worker (vaibhavpro9210 account), live at https://caricature-brain.vaibhavpro9210.workers.dev since 16 Dec 2026. POST `/notes` with numbers only, whitelisted into facts, Workers AI cascade (Llama 3.3 70B first). Binding `LIMITS` = KV namespace `CARICATURE_LIMITS` (the account's plain `LIMITS` namespace belongs to another worker: never share it), 30/IP/day, 400 global/day; `IP_SALT` is a secret. `NOTES_URL` in `js/app.js` points at it; the page falls back to built-in notes if it is down. Deploy: `cd worker && npx wrangler@4.156.0 deploy` (a git push does not update it).
 - `samples/`: 4 Magnific-generated faces (not real people) + `samples.json`.
 
 ## Gotchas
@@ -21,5 +21,6 @@ Selfie → caricature that exaggerates what is distinctive about the face (vs a 
 - The expression bases need the identity-covariate (alternating) fit; a plain regression made browDown point upwards.
 - Over-amplifying a maxed-out grin reads as anger/fear: the 1.3 activation cap and the 0.6 clarity factor fix it. Clarity is off for Neutral or mixed readings.
 - int8 quantisation breaks the emotion CNN (20% agreement): keep fp32.
-- Headless tests: `node tools/test/run.mjs <imgDir>` (hook `?demo=<url>&preset=&style=&pushes=1&norm=`), `node tools/test/ui.mjs` (fake camera y4m from `tools/.cache/fakecam.y4m`, recreate with ffmpeg), `node tools/test/test_worker.mjs`. puppeteer-core lives in `tools/test/node_modules` (`npm i` there).
-- Wrangler: use `npx wrangler@4.156.0` (newer 4.17x crashes on this machine's Node 23.1).
+- Headless tests: `node tools/test/run.mjs <imgDir>` (hook `?demo=<url>&preset=&style=&pushes=1&norm=`), `node tools/test/ui.mjs` (fake camera y4m from `tools/.cache/fakecam.y4m`, recreate with ffmpeg), `node tools/test/test_worker.mjs`, `node tools/test/live.mjs` (the live site, including one real "Ask the AI" call). puppeteer-core lives in `tools/test/node_modules` (`npm i` there).
+- Notes prompt: when the page sends no reliable features, `facts()` says so outright. A prompt rule alone did not stop Llama inventing features ("your brows and jawline").
+- Wrangler: use `npx wrangler@4.156.0` (newer 4.17x crashes on this machine's Node 23.1). When the login expires, `npx wrangler@4.156.0 login --device --browser=false` prints a code the user enters at dash.cloudflare.com/oauth2/device/verify in Brave (valid 5 minutes).

@@ -7,7 +7,7 @@ binding = "AI"
 
 [[kv_namespaces]]
 binding = "LIMITS"
-id = "REPLACE_WITH_KV_ID"   # npx wrangler kv namespace create LIMITS
+id = "2658f768100b41feb69e20e4961b3bad"   # namespace CARICATURE_LIMITS (the account's "LIMITS" belongs to another worker)
 
 # Secrets (npx wrangler secret put <NAME>; never in this file):
 #   IP_SALT        - random string mixed into IP hashes for rate-limit keys

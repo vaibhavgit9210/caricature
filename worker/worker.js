@@ -41,9 +41,10 @@ Rules:
 - Describe what the face SIGNALS and how people would likely READ it. Never claim to know what the person feels.
 - Name the muscle movements (Action Units) that carry the expression, in plain words.
 - Treat distinctive features as what a caricaturist would exaggerate, said kindly. Never call a feature good or bad, attractive or ugly.
+- Mention only the movements and features listed in the measurements; never invent others. If no features are listed, say the drawing mostly pushes the expression.
 - Never mention or guess race, ethnicity, nationality, age, gender, health or personality.
 - If the reading is mixed, say what context would decide it.
-- Plain modern English, no emoji, no markdown, no quotation marks inside values.
+- Plain modern English in short sentences, each ending with a full stop. No emoji, no markdown, no quotation marks inside values.
 
 Reply with ONLY a JSON object with exactly these keys:
 {"title": "a playful 2-5 word caption for the caricature, like a cartoon title",
@@ -78,6 +79,7 @@ function facts(b) {
   const feats = (Array.isArray(b?.features) ? b.features : [])
     .filter((f) => FEATURES[f?.label] && FEATURES[f.label].includes(f.word) && num(f.percentile, 0, 100) !== null).slice(0, 4);
   if (feats.length) lines.push(`Most distinctive features vs 38,327 faces: ${feats.map((f) => `${f.word} (${f.percentile >= 50 ? `more so than ${Math.round(f.percentile)}%` : `more so than ${100 - Math.round(f.percentile)}%`} of faces)`).join('; ')}.`);
+  else lines.push('No single feature stands out reliably in this photo, so the drawing mostly pushes the expression.');
   const d = num(b?.distinctiveness, 0, 100);
   if (d !== null) lines.push(`Overall distinctiveness: more than ${Math.round(d)}% of faces.`);
   const s = b?.settings || {};

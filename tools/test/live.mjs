@@ -7,4 +7,9 @@ await p.goto('https://vaibhavkumar.is-a.dev/caricature/?demo=samples/surprise.jp
 await p.waitForFunction(() => window.__cari && window.__cari.view === 'result' && window.__cari.cari, { timeout: 180000, polling: 500 });
 const r = await p.evaluate(() => ({ top: window.__cari.top, photo: Math.round(Math.max(...window.__cari.probs) * 100), cari: Math.round(Math.max(...window.__cari.cari.probs) * 100) }));
 console.log('live result', JSON.stringify(r), `${((Date.now() - t0) / 1000).toFixed(1)}s`, errs.length ? errs : 'no errors');
+// "Ask the AI" goes through the caricature-brain worker (counts against its daily limit).
+await p.click('#askAI');
+await p.waitForFunction(() => window.__cari.notes || /resting/.test(document.querySelector('#askAI').textContent), { timeout: 90000, polling: 500 });
+const notes = await p.evaluate(() => window.__cari.notes);
+console.log('ai notes', notes ? JSON.stringify(notes) : 'FAILED: the page says the AI is resting', errs.length ? errs : 'no errors');
 await b.close();
