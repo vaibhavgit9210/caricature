@@ -5,10 +5,11 @@
 1. finds 478 points on your face;
 2. splits your face shape from your expression;
 3. measures what is distinctive about you against **38,327 real faces**;
-4. draws a caricature that pushes those differences and turns up your expression;
-5. explains what your face is signalling, and measures whether the caricature makes it easier to read.
+4. warps the photo into a caricature that pushes those differences hardest, turns up your expression, and gives you a big head on a small body;
+5. when you tap **Paint it**, has that warp painted like a caricaturist would (FLUX.2 [klein] on Cloudflare Workers AI), from a brief built only from the measurements;
+6. explains what your face is signalling, and measures the painting the same way: how it reads, and whether it is a caricature *of you*.
 
-Live: **https://vaibhavkumar.is-a.dev/caricature/** · Runs entirely in the browser. The photo is never uploaded.
+Live: **https://vaibhavkumar.is-a.dev/caricature/** · Everything is measured in the browser. The photo leaves it only when you tap Paint it: a 512-pixel copy goes to Workers AI (zero data retention) and nothing is stored.
 
 ![Four caricatures](og.jpg)
 
@@ -23,12 +24,18 @@ photo ─► MediaPipe Face Landmarker ─► 478 landmarks + 52 blendshapes
       │                       identity = neutral face − balanced average face
       │                       expression = learned landmark motion × blendshapes
       │                                  │
-      │   caricature shape = photo + k_id·identity (PCA, per-region) + k_ex·expression (capped)
+      │   caricature shape = photo + k_id·identity (PCA, top features pushed hardest) + k_ex·expression (capped)
       │                                  │
       └─► selfie segmenter ─► TPS warp (+ bigger head, smaller body) ─► WebGL ink / pop / pencil / photo
                                          │
-           HSEmotion CNN (AffectNet) ◄───┴─► "how people would read it", photo vs caricature
+           HSEmotion CNN (AffectNet) ◄───┼─► "how people would read it", photo vs warp
            FACS Action Units (from blendshapes) ─► the evidence, in muscles
+                                         │  tap "Paint it"
+                                         ▼
+           worker/ /paint: brief from whitelisted phrases + warp + photo ─► FLUX.2 [klein] 4B
+                                         │
+           the painting, measured: skin colour put back (white-balanced on the eyes),
+           same CNN (readability), same face space (likeness direction, distance from average)
 ```
 
 - **Caricature = exaggerate the difference from the average.** This is Brennan's 1985 method in face-space terms (Valentine 1991). The average face comes from FairFace: equal weight for each of 7 race groups × 2 genders, ages 10+, faces within 35° yaw and 30° pitch. Deviations are projected onto 22 identity principal components (95% of variance) to drop landmark noise. A region whose named feature stands out (|z| > 1) is pushed up to 45% harder: the artist's "lean on what makes the face theirs".
@@ -41,6 +48,30 @@ photo ─► MediaPipe Face Landmarker ─► 478 landmarks + 52 blendshapes
   Where the expression moves the face a lot, the identity estimate there is trusted less.
 - **Emotion.** [HSEmotion](https://github.com/sb-ai-lab/EmotiEffLib) `enet_b0_8_va_mtl` (61.9% on AffectNet's 8 classes, plus valence and arousal) is run with ONNX Runtime Web. It is blended with EMFACS-style rules over FACS Action Units. The rules get 5–30% weight, more when the network is unsure. The caricature is then rendered as a plain warped photo and run through the same network, so the page shows *measured* readability: photo vs caricature.
 - **"Ask the AI"** sends only the numbers on the page to `worker/` (Cloudflare Workers AI, Llama 3.3 70B, no key). The worker rebuilds the facts from whitelists, so no free text reaches the model.
+
+### The painter
+
+A warped photo still looks like a filtered photo, however good the measurements behind it. Caricaturists *draw*. So when you tap **Paint it**, an image model repaints the warp, and the numbers stay in charge:
+
+- **What it gets:** two JPEGs of 410×512, framed alike. One is the measured warp, cut out onto paper. The other is your unexaggerated photo, as the likeness reference. It also gets a brief that `worker/worker.js` assembles from fixed phrases. The brief covers:
+  - your three most distinctive features, one per face region (eye openness is left out because wide eyes read as surprise);
+  - how to push the expression, from the emotion reading and the Action Units;
+  - the skin colour measured on your cheeks.
+
+  No free text from the page reaches the model.
+- **How far it goes** follows the preset: *Lab* keeps every proportion, *Classic* pushes the same exaggerations a little further, *Wild* much further. Wild is closest to a hand-drawn caricature, but the likeness can drift.
+- **The model:** FLUX.2 [klein] 4B on Workers AI. It takes about 3 seconds and costs about 120 neurons a painting, so the 10,000-neuron free allowance covers about 70 a day. The worker allows 8 a day per visitor and 70 in total. The 9B model kept likeness somewhat better at 12 times the cost, and FLUX.2 [dev] costs about 50 times as much.
+- **Skin colour is corrected.** Measured raw, every painting's skin came out 24–36 L* (CIELAB lightness) lighter than the photo's, even when the painter was told the hex colour. So the page measures the painting's skin at the same landmarks as the photo's and moves it back:
+  - **Lightness** comes from the skin's luminance relative to the whites of the eyes, which works like a white balance. Without that, a fair face photographed in a dim room was darkened.
+  - **Colour** is the photo's skin colour, minus the colour cast of its eye whites.
+  - **Where:** pixels close to the painting's skin colour inside the person (segmentation mask) are shifted in CIELAB, so the painted shading survives. Scaling the RGB channels instead turned light areas orange.
+
+  The page shows the before and after colours and says how much it changed.
+- **The painting is then measured:** the same expression network gives its readability. Its landmarks go into the same face space, which gives two numbers:
+  - how closely its face-shape direction matches yours, ranked against 4,000 other faces;
+  - how much further from the average it sits.
+
+  That pair is the textbook definition of a caricature (Benson & Perrett 1991).
 
 ### Why not a fine-tuned LLM?
 
@@ -60,12 +91,15 @@ A small fine-tuned LLM would need paid hosting and would read faces worse. The L
 | int8-quantised network | 20% agreement with fp32, so it ships fp32 (16 MB) |
 | 7 synthetic test selfies (joy, surprise, anger, sadness, disgust, neutral, smirk) | caricature read as the same emotion or more strongly; ambiguous disgust photo (anger 52 / disgust 32) became disgust 56% in the caricature |
 | Camera flow (Chrome fake camera, iPhone 13 emulation) | live AU read-out, capture, result; no page errors |
+| Paintings of 5 test faces (Classic, gouache) | face-shape direction closer to the photo's than 95–100% of 4,000 other faces; 1.2–1.9× as far from the average for 4 of 5 (surprise 1.0×). Laughter, anger and sadness read as strongly as the photo or more (happy 99 → 98%, angry 87 → 93%, sad 86 → 99%). Surprise reads as fear (60–73%), and a smirk as mixed |
+| Skin colour, painter vs photo | raw: 24–36 L* lighter on every face. Judged against the eye whites: 11–22 L* too light on three faces, 8 too dark on a fair face in a dim room. All corrected |
 
 ```bash
 node tools/test/test_facespace.mjs          # JS vs numpy (needs tools/.cache/ref_analysis.json)
-node tools/test/test_worker.mjs             # worker logic with a fake AI + KV
+node tools/test/test_worker.mjs             # worker logic with a fake AI + KV, /notes and /paint
 node tools/test/run.mjs <imgDir>            # full pipeline in headless Chrome, writes tools/.cache/shots/
-node tools/test/ui.mjs                      # landing + live camera flow
+node tools/test/ui.mjs                      # landing, live camera flow, a sample with its painting
+node tools/test/paint.mjs <imgDir> [name]   # real paintings via `wrangler dev` in worker/ (PAINTED=... reuses old ones)
 ```
 
 ## Rebuilding the face model
@@ -85,6 +119,8 @@ python -I fit_facespace.py .cache/fairface_landmarks.npz ../data .cache/diag
 - **The expression model is linear.** It can't fully remove extreme expressions, so features those expressions move are left out of the "what makes you yours" list.
 - **One photo only.** The neutral face is estimated statistically; Calder's method used a real neutral photo of the same person.
 - **Licensing of the network.** The network's weights were trained on AffectNet, which is research-only. Fine for this non-commercial demo, but clear it before any commercial use.
+- **The painter is a small model.** It can change how an expression reads: exaggerated surprise reads as fear, and a smirk comes out mixed or smiling. It can also age a face, and at Wild the likeness can drift. Every painting is a new random take, and the page measures each one rather than trusting it.
+- **Free tier.** About 70 paintings a day for the whole site, then the page says so until midnight UTC. Workers Paid ($5 a month) lifts that at roughly $0.0013 a painting.
 
 ## Credits
 
@@ -92,6 +128,7 @@ python -I fit_facespace.py .cache/fairface_landmarks.npz ../data .cache/diag
 - HSEmotion / EmotiEffLib: A. Savchenko (Apache-2.0).
 - MediaPipe: Google (Apache-2.0).
 - ONNX Runtime Web: Microsoft (MIT).
+- Painter: FLUX.2 [klein] 4B by Black Forest Labs, on Cloudflare Workers AI.
 - Sample faces generated with Magnific; they are not real people.
 
 Full reference list on the page (**How it works**).

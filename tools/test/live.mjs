@@ -12,4 +12,14 @@ await p.click('#askAI');
 await p.waitForFunction(() => window.__cari.notes || /resting/.test(document.querySelector('#askAI').textContent), { timeout: 90000, polling: 500 });
 const notes = await p.evaluate(() => window.__cari.notes);
 console.log('ai notes', notes ? JSON.stringify(notes) : 'FAILED: the page says the AI is resting', errs.length ? errs : 'no errors');
+// "Paint it" spends one real painting from the daily allowance.
+await p.click('#paint');
+await p.waitForFunction(() => window.__cari.paint?.measured || document.querySelector('#paintMsg.warn'), { timeout: 120000, polling: 500 });
+const painted = await p.evaluate(() => {
+  const s = window.__cari, pr = s.paint?.read?.probs, E = ['Anger', 'Contempt', 'Disgust', 'Fear', 'Happiness', 'Neutral', 'Sadness', 'Surprise'];
+  return { msg: document.querySelector('#paintMsg').textContent, brief: s.paint?.brief, skin: s.paint?.skin,
+    reads: pr && E.map((e, i) => [e, Math.round(pr[i] * 100)]).sort((x, y) => y[1] - x[1]).slice(0, 2).join(' ') };
+});
+await p.screenshot({ path: new URL('../.cache/shots/live-painted.png', import.meta.url).pathname });
+console.log('painting', JSON.stringify(painted), errs.length ? errs : 'no errors');
 await b.close();

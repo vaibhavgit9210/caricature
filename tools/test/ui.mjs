@@ -46,5 +46,18 @@ const res = await page.evaluate(() => ({ top: window.__cari.top, mirror: window.
 await page.screenshot({ path: join(OUT, 'result-phone.png') });
 await page.screenshot({ path: join(OUT, 'result-phone-full.png'), fullPage: true });
 console.log('live chip:', live, '| result:', JSON.stringify(res));
+await page.close();
+
+// A sample on the phone layout: analysed, then its ready-made painting adopted and measured (no painter call).
+page = await browser.newPage(); watch(page);
+await page.emulate(KnownDevices['iPhone 13']);
+await page.goto(base); await page.waitForSelector('#samples button');
+await page.click('#samples button:nth-of-type(2)');
+await page.waitForFunction(() => window.__cari.paint?.measured, { timeout: 180000, polling: 500 });
+const sample = await page.evaluate(() => ({ show: window.__cari.show, segVisible: !document.querySelector('#showSeg').hidden,
+  button: document.querySelector('#paint').textContent.trim(), measuredFace: !!window.__cari.paint.a, skin: window.__cari.paint.skin }));
+await page.screenshot({ path: join(OUT, 'sample-phone.png') });
+await page.screenshot({ path: join(OUT, 'sample-phone-full.png'), fullPage: true });
+console.log('sample:', JSON.stringify(sample));
 console.log(errors.length ? 'ERRORS:\n' + errors.join('\n') : 'no page errors');
 await browser.close(); server.close();

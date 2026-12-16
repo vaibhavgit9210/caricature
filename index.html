@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Caricature — a face reader that draws</title>
-<meta name="description" content="Take a photo and get a real caricature: it exaggerates what makes your face yours and turns up the expression so anyone can read it. Runs on your device.">
+<meta name="description" content="Take a photo and get a real caricature: it measures what makes your face yours, exaggerates it, turns up the expression so anyone can read it, and has it painted.">
 <meta name="theme-color" content="#f5efe4">
 <meta property="og:title" content="Caricature — a face reader that draws">
 <meta property="og:description" content="Exaggerates what is distinctive about your face (measured against 38,000 faces) and amplifies your expression, then explains what your face is signalling.">
@@ -113,6 +113,30 @@ button{font:inherit;color:inherit}
 .shutter:active{transform:scale(.94)}
 .devsel{max-width:150px;border:0;background:transparent;font:inherit;font-size:.85rem;color:var(--ink);padding:6px;border-radius:12px}
 .hint{text-align:center;color:var(--muted);font-size:.8rem;margin:10px 0 0}
+.hint.warn{color:#b3361b}
+
+/* painting */
+.paintrow{display:none;flex-direction:column;align-items:center;gap:10px;margin-top:14px}
+.paintrow.show{display:flex}
+.paintrow .hint{margin:0;max-width:44ch}
+.btn.big{padding:15px 24px;font-size:1.05rem}
+.btn[disabled]{opacity:.6;cursor:default}
+.seg{display:inline-flex;padding:3px;border-radius:999px;background:rgba(31,27,22,.07)}
+.seg[hidden]{display:none}
+.seg button{appearance:none;border:0;background:transparent;border-radius:999px;padding:7px 14px;font-size:.88rem;cursor:pointer}
+.seg button[aria-pressed=true]{background:#fff;box-shadow:0 1px 4px rgba(31,27,22,.18);font-weight:600}
+.stage.painting .layer.painting{display:grid}
+.layer.painting{place-items:center;background:rgba(245,239,228,.3)}
+.layer.painting .glass{display:flex;align-items:center;gap:10px;padding:12px 18px;border-radius:999px;font-weight:600;font-size:.95rem}
+.layer.painting i{width:18px;height:18px;border-radius:50%;border:2.5px solid var(--accent);border-top-color:transparent;animation:spin .8s linear infinite}
+@media(prefers-reduced-motion:reduce){.layer.painting i{animation:none}}
+.card h3.mini{font:700 1rem/1.25 var(--serif);margin:16px 0 2px}
+.sw{display:inline-block;width:14px;height:14px;border-radius:4px;vertical-align:-2px;box-shadow:inset 0 0 0 .5px rgba(0,0,0,.3)}
+.brief{margin:8px 0 0;padding:0;list-style:none;display:grid;gap:6px}
+.brief li{padding:8px 12px;border-radius:12px;background:rgba(31,27,22,.05);font-size:.9rem}
+.brief li b{font-weight:650}
+.delta{display:grid;grid-template-columns:1fr auto;gap:4px 12px;font-size:.9rem;margin-top:10px}
+.delta span:nth-child(even){font-variant-numeric:tabular-nums;color:var(--muted);text-align:right}
 
 /* tuning */
 .tune{display:none;margin-top:16px;padding:16px;border-radius:22px;background:var(--card);box-shadow:0 0 0 .5px var(--line),0 8px 24px rgba(60,40,20,.07)}
@@ -215,13 +239,13 @@ footer p{margin:6px 0}
             </svg>
           </div>
           <h1>A face reader that draws.</h1>
-          <p>Take a photo. It measures what makes your face yours against 38,000 real faces, turns up the expression you are making, and tells you what your face is signalling.</p>
+          <p>Take a photo. It measures what makes your face yours against 38,000 real faces and what your expression is signalling, exaggerates both, and has the result painted like a caricaturist would.</p>
           <div class="actions">
             <button class="btn accent" id="openCam" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Open camera</button>
             <label class="btn alt" for="file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>Upload a photo</label>
           </div>
           <div class="samples" id="samples" hidden><small>or try:</small></div>
-          <p style="font-size:.8rem">Runs on your device. Your photo is never uploaded.</p>
+          <p style="font-size:.8rem">Measured on your device. Your photo leaves it only if you ask for a painting.</p>
         </div>
 
         <div class="layer guide" id="guide">
@@ -238,6 +262,10 @@ footer p{margin:6px 0}
           <p id="errMsg"></p>
           <div class="actions"><button class="btn" type="button" id="errRetry">Try again</button><label class="btn alt" for="file">Upload a photo</label></div>
         </div>
+
+        <div class="layer painting" id="paintBusy" role="status" aria-live="polite">
+          <div class="glass"><i></i><span id="paintStep">The artist is painting…</span></div>
+        </div>
       </div>
 
       <div class="dock glass" id="camDock">
@@ -253,9 +281,17 @@ footer p{margin:6px 0}
         <button class="icon" id="pushes" type="button" aria-pressed="false" aria-label="Show how each feature was pushed" title="Show the pushes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M19 5h-7M19 5v7"/></svg></button>
         <button class="icon" id="save" type="button" aria-label="Save image" title="Save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></svg></button>
         <button class="icon" id="share" type="button" aria-label="Share" title="Share" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v8h14v-8"/></svg></button>
-        <button class="btn" id="again" type="button">New photo</button>
+        <button class="btn alt" id="again" type="button">New photo</button>
       </div>
-      <p class="hint" id="resHint" hidden>Hold <b>before</b> to compare. Arrows show what was pushed.</p>
+      <div class="paintrow" id="paintRow">
+        <button class="btn accent big" id="paint" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 3l3 3-9.5 9.5-3.5.5.5-3.5z"/><path d="M8 15c-2 0-3.5 1.5-3.5 3.5 0 1-.7 2-1.5 2.5 3 .5 7 0 7.5-3.5"/></svg><span>Paint it like a caricaturist</span></button>
+        <div class="seg" id="showSeg" role="group" aria-label="Show" hidden>
+          <button type="button" data-show="paint">Painting</button>
+          <button type="button" data-show="warp">Measured warp</button>
+        </div>
+        <p class="hint" id="paintMsg">Sends a small copy of this photo to Cloudflare's AI to paint it. Nothing is stored.</p>
+      </div>
+      <p class="hint" id="resHint" hidden></p>
 
       <div class="tune" id="tune">
         <div class="row" role="group" aria-label="Preset">
@@ -267,9 +303,16 @@ footer p{margin:6px 0}
         <div class="slider"><span>Features</span><input type="range" id="sId" min="1" max="2.6" step="0.05"><output id="oId"></output></div>
         <div class="slider"><span>Expression</span><input type="range" id="sEx" min="1" max="3" step="0.05"><output id="oEx"></output></div>
         <div class="slider"><span>Head size</span><input type="range" id="sHead" min="1" max="1.5" step="0.02"><output id="oHead"></output></div>
-        <div class="row" role="group" aria-label="Style">
-          <span class="label">Style</span>
-          <button class="chip" type="button" data-style="0">Ink &amp; wash</button>
+        <div class="row" role="group" aria-label="Painter's style">
+          <span class="label">Painter</span>
+          <button class="chip" type="button" data-paint-style="painted">Oil paint</button>
+          <button class="chip" type="button" data-paint-style="gouache">Gouache</button>
+          <button class="chip" type="button" data-paint-style="ink">Ink &amp; wash</button>
+          <button class="chip" type="button" data-paint-style="pop">Pop art</button>
+        </div>
+        <div class="row" role="group" aria-label="Warp preview style">
+          <span class="label">Warp</span>
+          <button class="chip" type="button" data-style="0">Ink</button>
           <button class="chip" type="button" data-style="1">Pop</button>
           <button class="chip" type="button" data-style="2">Pencil</button>
           <button class="chip" type="button" data-style="3">Photo</button>
@@ -304,6 +347,9 @@ footer p{margin:6px 0}
       <div class="card"><h3>What this app measures</h3>
         <p><b>478 points</b> on your face and <b>52 muscle-movement scores</b> (MediaPipe), translated into the Facial Action Coding System's Action Units (Ekman &amp; Friesen). A neural network trained on how people labelled faces in <b>AffectNet</b> estimates how a viewer would read your expression, plus its valence and arousal.</p>
         <p>The average face comes from <b>38,327 real photos in FairFace</b> (ages 10 and up, facing the camera). A regression on those photos learned how each muscle movement shifts the face, so the app can split your photo into <i>face shape</i> and <i>expression</i> and push each one separately.</p></div>
+      <div class="card"><h3>From measurements to a painting</h3>
+        <p>The numbers decide what gets exaggerated; an image model only paints it. The app warps your photo by the measured amounts: your three most distinctive features pushed hardest, a bigger head on a smaller body. FLUX.2 [klein] then repaints that warp as a caricature, with your photo as the likeness reference and a brief assembled from the same measurements.</p>
+        <p>Then the painting is measured with the same tools: how people would read it, and whether it moved further from the average face <i>along your own direction</i>. That direction is what keeps a caricature recognisable (Benson &amp; Perrett 1991).</p></div>
       <div class="card"><h3>Whose average face?</h3>
         <p>Exaggerating difference from an unbalanced average would mostly exaggerate ethnicity, which is how racist caricature works. FairFace is balanced across seven groups, and this average gives each group and gender equal weight. The app never guesses anyone's race.</p>
         <p>Recognition works best around a norm that fits the face (Byatt &amp; Rhodes 1998). So you can also compare a face with its 40 nearest <b>look-alikes</b>, which pushes only what is unusual even among faces like yours.</p></div>
@@ -335,7 +381,7 @@ footer p{margin:6px 0}
   </section>
 
   <footer>
-    <p><b>Privacy.</b> Your photo is processed in your browser and never uploaded. "Ask the AI" sends only numbers (the scores shown on this page), never the image.</p>
+    <p><b>Privacy.</b> Your photo is measured in your browser. It leaves your device only when you tap <b>Paint it</b>: then a 512-pixel copy of the photo and of the measured warp go to Cloudflare Workers AI (FLUX.2 [klein], zero data retention) to be painted, and nothing is stored. "Ask the AI" sends only numbers (the scores shown on this page), never the image.</p>
     <p><b>Credits.</b> Face landmarks: Google MediaPipe (Apache-2.0). Expression model: HSEmotion / EmotiEffLib <code>enet_b0_8_va_mtl</code> by A. Savchenko (Apache-2.0 code; weights trained on the research-only AffectNet). Average face: FairFace (CC BY 4.0). Runtime: ONNX Runtime Web (MIT). Sample faces were generated with Magnific; they are not real people. Built by <a href="https://vaibhavkumar.is-a.dev/">Vaibhav Kumar</a> · <a href="https://github.com/vaibhavgit9210/caricature">source</a>.</p>
   </footer>
 </div>

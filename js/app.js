@@ -1,5 +1,5 @@
 import { FilesetResolver, FaceLandmarker, ImageSegmenter } from '../vendor/mediapipe/vision_bundle.mjs';
-import { loadFaceSpace } from './facespace.js';
+import { loadFaceSpace, FEATURE_REGION } from './facespace.js';
 import {
   EMOTIONS, EMOTION_INFO, actionUnits, ruleEvidence, clarityWeights, circumplex,
   loadEmotionModel, cropFace, classify, fuse, ruleWeight,
@@ -10,13 +10,20 @@ import { Renderer } from './render.js';
 const ROOT = new URL('../', import.meta.url);
 const at = (p) => new URL(p, ROOT).href;
 const NOTES_URL = 'https://caricature-brain.vaibhavpro9210.workers.dev/notes';
+// A local test server may stand in for the painter, but only on a local page: anywhere else a
+// crafted link could send someone's photo to another host.
+const PAINT_URL = (/^(localhost|127\.0\.0\.1)$/.test(location.hostname) && new URLSearchParams(location.search).get('paintUrl'))
+  || 'https://caricature-brain.vaibhavpro9210.workers.dev/paint';
+const PAINT_STYLES = { painted: 'oil paint', gouache: 'gouache', ink: 'ink and wash', pop: 'pop art' };
+const STRENGTH_WORDS = { likeness: 'keep the likeness exactly', bold: 'push a little further', wild: 'push much further' };
 const OUT_W = 1080, OUT_H = 1350, MAX_SIDE = 1600;
 const PAPER = [0.961, 0.937, 0.894], INK = [0.122, 0.106, 0.086];
 
+// focus: how much harder the three most distinctive features are pushed (0 = uniform, as in the lab).
 const PRESETS = {
-  lab: { identity: 1.25, expression: 1.5, head: 1.0, style: 3 },   // the strengths used in the lab studies
-  classic: { identity: 1.5, expression: 1.7, head: 1.2 },
-  wild: { identity: 2.1, expression: 2.4, head: 1.38 },
+  lab: { identity: 1.25, expression: 1.5, head: 1.0, focus: 0, style: 3 },   // the strengths used in the lab studies
+  classic: { identity: 1.6, expression: 1.8, head: 1.3, focus: 1.5 },
+  wild: { identity: 2.2, expression: 2.4, head: 1.5, focus: 3 },
 };
 const TITLES = {
   Happiness: 'All smiles', Surprise: 'Wait, what?!', Anger: 'Not amused', Sadness: 'A heavy heart',
@@ -31,13 +38,15 @@ const el = {
   steps: $('#steps'), busyNote: $('#busyNote'), errMsg: $('#errMsg'), live: $('#live'), guide: $('#guide'),
   camDock: $('#camDock'), resDock: $('#resDock'), resHint: $('#resHint'), tune: $('#tune'), insights: $('#insights'),
   devsel: $('#devsel'), flip: $('#flip'), share: $('#share'), samples: $('#samples'),
+  paint: $('#paint'), paintRow: $('#paintRow'), paintMsg: $('#paintMsg'), showSeg: $('#showSeg'), paintStep: $('#paintStep'),
 };
 
 const state = {
   view: 'intro', stream: null, facing: 'user', deviceId: null, mirror: true,
   photo: null, mask: null, pts: null, blend: null, a: null, aus: null, rule: null, cnn: null, probs: null,
   cari: null, mesh: null, pushes: false, comparing: false, notes: null,
-  settings: { ...PRESETS.classic, style: 0, clarity: true, norm: 'everyone', preset: 'classic' },
+  paint: null, show: 'warp',   // the painting ({ img, brief, read, a, ... }) and which one the stage shows
+  settings: { ...PRESETS.classic, style: 0, clarity: true, norm: 'everyone', preset: 'classic', paintStyle: 'gouache' },
 };
 window.__cari = state;
 
@@ -90,6 +99,7 @@ function setView(view) {
   el.camDock.classList.toggle('show', view === 'camera');
   const result = view === 'result';
   el.resDock.classList.toggle('show', result);
+  el.paintRow.classList.toggle('show', result);
   el.resHint.hidden = !result;
   el.tune.classList.toggle('show', result);
   el.insights.classList.toggle('show', result);
@@ -205,7 +215,7 @@ async function fromFile(file) {
 
 async function fromUrl(src) {
   const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
-  process(toCanvas(img));
+  return process(toCanvas(img));
 }
 
 function toCanvas(img) {
@@ -259,7 +269,9 @@ async function process(photo) {
     }
     step(4);
     await tick();
-    Object.assign(state, { photo, mask, pts, blend, a, aus, rule, cnn, probs: fuse(cnn?.probs, rule), cari: null, notes: null, fs: v.fs });
+    Object.assign(state, { photo, mask, pts, blend, a, aus, rule, cnn, probs: fuse(cnn?.probs, rule), cari: null, notes: null, fs: v.fs,
+      paint: null, show: 'warp' });
+    showPaintMsg(PAINT_NOTE);
     state.top = EMOTIONS[argmax(state.probs)];
     const faceW = Math.hypot(pts[454][0] - pts[234][0], pts[454][1] - pts[234][1]);
     getRenderer().setSource(photo, mask, faceW);
@@ -268,6 +280,7 @@ async function process(photo) {
     redraw();
     renderInsights();
     measure();
+    return true;
   } catch (e) {
     console.error(e);
     fail(`Something went wrong: ${e.message || e}. Try another photo.`);
@@ -287,7 +300,7 @@ function caricaturePoints(s = state.settings) {
   // in a mixed or neutral face.
   const clear = s.clarity && state.top !== 'Neutral' && !mixedInfo().mixed;
   const weights = clear ? clarityWeights(fs.exprNames, state.probs, 0.6) : null;
-  return fs.caricature(state.a, { identity: s.identity, expression: s.expression, weights, norm: s.norm });
+  return fs.caricature(state.a, { identity: s.identity, expression: s.expression, weights, norm: s.norm, focus: s.focus ?? 1 });
 }
 
 function meshFor(s, plain = false) {
@@ -304,7 +317,16 @@ function redraw() {
   state.mesh = meshFor(s);
   const r = getRenderer();
   r.draw(state.mesh, s.style, colors(s.style));
-  compose(r.canvas, state.mesh);
+  if (state.show === 'paint' && state.paint?.img) composePainting();
+  else compose(r.canvas, state.mesh);
+}
+
+function composePainting() {
+  const g = el.out.getContext('2d'), im = state.paint.img;
+  const k = Math.max(OUT_W / im.width, OUT_H / im.height), w = im.width * k, h = im.height * k;
+  g.fillStyle = '#f5efe4'; g.fillRect(0, 0, OUT_W, OUT_H);
+  g.drawImage(im, (OUT_W - w) / 2, (OUT_H - h) / 2, w, h);
+  drawCaption(g, false);
 }
 
 function compose(src, mesh, { before = false } = {}) {
@@ -383,6 +405,247 @@ function scheduleRedraw() {
   raf = requestAnimationFrame(() => { redraw(); measure(); });
 }
 
+// ---------------------------------------------------------------- painting
+// Only on request, the painter gets two JPEGs of at most 512 px, framed alike: the measured warp
+// cut out onto paper, and the unexaggerated photo for the likeness. The worker builds the brief
+// from the numbers in paintFacts(); then the painting is measured with the same tools as the photo.
+let painting = false;
+const PAINT_NOTE = el.paintMsg.textContent;
+const loadImage =(src) => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
+
+function snapshot(mesh, w = 410, h = 512) {
+  const r = getRenderer();
+  r.draw(mesh, 4, colors(4));
+  const c = document.createElement('canvas');
+  c.width = w; c.height = h;
+  const g = c.getContext('2d');
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(r.canvas, 0, 0, w, h);
+  return new Promise((res) => c.toBlob(res, 'image/jpeg', 0.9));
+}
+
+// Median colour of small cheek and forehead patches, as [r, g, b].
+function skinAt(canvas, pts) {
+  const g = canvas.getContext('2d'), px = [];
+  for (const l of [50, 280, 101, 330, 151]) {
+    const [x, y] = pts[l];
+    const d = g.getImageData(Math.round(x) - 4, Math.round(y) - 4, 9, 9).data;
+    for (let i = 0; i < d.length; i += 4) px.push([d[i], d[i + 1], d[i + 2]]);
+  }
+  return [0, 1, 2].map((k) => px.map((c) => c[k]).sort((a, b) => a - b)[px.length >> 1]);
+}
+const skinTone = () => hex(skinAt(state.photo, state.pts));
+
+// sRGB <-> linear light, and CIELAB (D65).
+const LIN = Float32Array.from({ length: 256 }, (_, i) => { const c = i / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+const unlin = (v) => 255 * (v <= 0.0031308 ? 12.92 * v : 1.055 * v ** (1 / 2.4) - 0.055);
+function lab(r, g, b) {
+  const R = LIN[r], G = LIN[g], B = LIN[b];
+  const f = (t) => (t > 0.008856 ? Math.cbrt(t) : 7.787 * t + 16 / 116);
+  const x = f((0.4124 * R + 0.3576 * G + 0.1805 * B) / 0.95047), y = f(0.2126 * R + 0.7152 * G + 0.0722 * B);
+  const z = f((0.0193 * R + 0.1192 * G + 0.9505 * B) / 1.08883);
+  return [116 * y - 16, 500 * (x - y), 200 * (y - z)];
+}
+function rgbFromLab(L, A, B) {
+  const fy = (L + 16) / 116, fx = fy + A / 500, fz = fy - B / 200;
+  const inv = (t) => (t * t * t > 0.008856 ? t * t * t : (t - 16 / 116) / 7.787);
+  const X = 0.95047 * inv(fx), Y = inv(fy), Z = 1.08883 * inv(fz);
+  return [3.2406 * X - 1.5372 * Y - 0.4986 * Z, -0.9689 * X + 1.8758 * Y + 0.0415 * Z, 0.0557 * X - 0.204 * Y + 1.057 * Z]
+    .map((v) => unlin(Math.max(0, Math.min(1, v))));
+}
+const hex = (rgb) => `#${rgb.map((v) => Math.round(v).toString(16).padStart(2, '0')).join('')}`;
+
+// The whites of the eyes as a white reference, in linear RGB: the brightest quarter of small patches
+// between each iris and its eye corners. Null when the eyes are too closed to show them.
+function scleraAt(canvas, pts) {
+  const open = (u, l, a, b) => Math.hypot(pts[u][0] - pts[l][0], pts[u][1] - pts[l][1]) / Math.hypot(pts[a][0] - pts[b][0], pts[a][1] - pts[b][1]);
+  if (Math.min(open(159, 145, 33, 133), open(386, 374, 263, 362)) < 0.18) return null;
+  const g = canvas.getContext('2d'), px = [];
+  for (const [iris, corners] of [[468, [33, 133]], [473, [263, 362]]]) {
+    for (const k of corners) {
+      const x = pts[iris][0] + 0.65 * (pts[k][0] - pts[iris][0]), y = pts[iris][1] + 0.65 * (pts[k][1] - pts[iris][1]);
+      const d = g.getImageData(Math.round(x) - 2, Math.round(y) - 2, 5, 5).data;
+      for (let i = 0; i < d.length; i += 4) px.push([LIN[d[i]], LIN[d[i + 1]], LIN[d[i + 2]]]);
+    }
+  }
+  px.sort((a, b) => b[0] + b[1] + b[2] - (a[0] + a[1] + a[2]));
+  const top = px.slice(0, Math.max(1, px.length >> 2));
+  const w = [0, 1, 2].map((k) => top.reduce((s, v) => s + v[k], 0) / top.length);
+  return w[0] + w[1] + w[2] > 0.3 ? w : null;   // too dark to be a usable white
+}
+
+// Image models lighten skin when they paint caricatures: on the test faces by 24-36 L* (raw), even
+// when told the colour. So the painting's skin, measured at the same landmarks as the photo's, is
+// mapped back to the photo's. Raw photo colour includes the room's light (a fair face in a dim room
+// measures dark), so both are taken relative to the whites of the eyes, like a white balance;
+// without them the correction goes half way. Inside the person (segmentation mask), pixels close in
+// colour to the painting's skin are moved in CIELAB: lightness scaled, colour shifted, so the painted
+// shading survives and light areas do not turn orange (scaling RGB channels did that). Returns null
+// when the two already match.
+function matchSkin(c, pts, photo, photoPts, mask) {
+  const srcRgb = skinAt(c, pts), skinRgb = skinAt(photo, photoPts), L0 = lab(...srcRgb), P = lab(...skinRgb);
+  const wPaint = scleraAt(c, pts), wPhoto = scleraAt(photo, photoPts);
+  let L1;
+  if (wPaint && wPhoto) {
+    // Lightness from luminance relative to the eye whites; colour with the photo's colour cast (the
+    // tint of its eye whites) swapped for the painting's. Dividing each channel by the whites instead
+    // amplified any tint in them and gave orange skin.
+    const Y = (v) => 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+    const y = Math.min(1, (Y(skinRgb.map((v) => LIN[v])) / Y(wPhoto)) * Y(wPaint));
+    const wp = lab(...wPhoto.map(unlin).map(Math.round)), wq = lab(...wPaint.map(unlin).map(Math.round));
+    L1 = [116 * (y > 0.008856 ? Math.cbrt(y) : 7.787 * y + 16 / 116) - 16, P[1] - wp[1] + wq[1], P[2] - wp[2] + wq[2]];
+  } else L1 = [0, 1, 2].map((k) => (P[k] + L0[k]) / 2);
+  const C = Math.hypot(L1[1], L1[2]);
+  if (C > 32) { L1[1] *= 32 / C; L1[2] *= 32 / C; }   // stay within skin's range of colourfulness
+  const targetRgb = rgbFromLab(...L1);
+  if (Math.hypot(L0[0] - L1[0], L0[1] - L1[1], L0[2] - L1[2]) < 6) return null;
+  const kL = Math.min(1.6, Math.max(0.4, L1[0] / Math.max(1, L0[0]))), dA = L1[1] - L0[1], dB = L1[2] - L0[2];
+  const W = c.width, H = c.height, g = c.getContext('2d'), im = g.getImageData(0, 0, W, H), d = im.data;
+  const sab = mask ? 512 : 200;   // colour tolerance (2 sigma^2): wider when the background is masked out
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const m = mask ? mask.f[Math.floor((Math.floor(p / W) * mask.h) / H) * mask.w + Math.floor(((p % W) * mask.w) / W)] : 1;
+    if (m < 0.05) continue;
+    const [L, A, B] = lab(d[i], d[i + 1], d[i + 2]);
+    const w = m * Math.exp(-((A - L0[1]) ** 2 + (B - L0[2]) ** 2) / sab - (L - L0[0]) ** 2 / 2450);
+    if (w < 0.02) continue;
+    const rgb = rgbFromLab(L * (1 + w * (kL - 1)), A + w * dA, B + w * dB);
+    d[i] = rgb[0]; d[i + 1] = rgb[1]; d[i + 2] = rgb[2];
+  }
+  g.putImageData(im, 0, 0);
+  return { from: Math.round(L0[0]), to: Math.round(L1[0]), whites: !!(wPaint && wPhoto), painted: hex(srcRgb), yours: hex(targetRgb) };
+}
+
+// How far the painter goes: Lab keeps the likeness exactly, Classic a little further, Wild much further.
+function strengthFor(s) {
+  if (s.preset === 'lab') return 'likeness';
+  if (s.preset === 'classic') return 'bold';
+  if (s.preset === 'wild') return 'wild';
+  return s.identity < 1.4 ? 'likeness' : s.identity < 2 ? 'bold' : 'wild';
+}
+
+// What the painter is told to push: the most distinctive features, one per region so the brief
+// never contradicts itself, and never eye openness, which viewers read as expression (wide eyes
+// look surprised) rather than as a face shape.
+function painterFeatures(a) {
+  const seen = new Set();
+  return a.feats.filter((f) => f.reliable && f.id !== 'eyeOpen').sort((x, y) => Math.abs(y.z) - Math.abs(x.z))
+    .filter((f) => !seen.has(FEATURE_REGION[f.id]) && seen.add(FEATURE_REGION[f.id])).slice(0, 3);
+}
+
+function paintFacts() {
+  return {
+    emotion: { top: state.top, mixed: mixedInfo().mixed },
+    aus: Object.values(state.aus).filter((u) => u.id && u.intensity >= 0.18).map((u) => ({ id: u.id, intensity: round(u.intensity) })),
+    features: painterFeatures(state.a).map((f) => ({ label: f.label, word: f.pct >= 0.5 ? f.high : f.low, percentile: Math.round(f.pct * 100) })),
+    skin: skinTone(), style: state.settings.paintStyle, strength: strengthFor(state.settings),
+  };
+}
+
+async function paintIt() {
+  if (!state.a || painting) return;
+  painting = true;
+  syncPaintUI();
+  setPaintBusy('Sending the brief…');
+  try {
+    const facts = paintFacts();
+    const warp = await snapshot(state.mesh);
+    const photo = await snapshot(meshFor(state.settings, true));
+    redraw();
+    const fd = new FormData();
+    fd.append('facts', JSON.stringify(facts));
+    fd.append('warp', warp, 'warp.jpg');
+    fd.append('photo', photo, 'photo.jpg');
+    setPaintBusy('The artist is painting…');
+    const r = await fetch(PAINT_URL, { method: 'POST', body: fd });
+    const j = await r.json().catch(() => ({}));
+    if (!r.ok || !j.image) throw Object.assign(new Error(`paint ${r.status}`), { status: r.status });
+    const img = await loadImage(`data:image/${j.image.startsWith('iVBOR') ? 'png' : 'jpeg'};base64,${j.image}`);
+    showPaintMsg(`Painted in ${(j.ms / 1000).toFixed(1)} s. Tap Paint again for another take, or try another style below.`);
+    await adoptPainting(img, j.brief);
+  } catch (e) {
+    console.warn('paint', e);
+    showPaintMsg(e.status === 429 ? "Today's paintings are used up (8 per person, 70 for the whole site). The warp and the readings still work; try again tomorrow."
+      : e.status === 422 ? 'The painter declined this photo. Try another one.'
+        : 'The painter could not be reached. Try again in a minute.', true);
+  } finally {
+    painting = false;
+    setPaintBusy(null);
+    syncPaintUI();
+  }
+}
+
+// The painting gets the photo's treatment: landmarks, its skin colour put back, then the same
+// expression network and its face shape placed in the same face space.
+async function adoptPainting(img, brief) {
+  const c = document.createElement('canvas');
+  c.width = img.naturalWidth || img.width; c.height = img.naturalHeight || img.height;
+  c.getContext('2d').drawImage(img, 0, 0);
+  const p = { img: c, brief, read: null, a: null, skin: null, measured: false };
+  let pts = null, blend = null;
+  try {
+    const v = await setMode('IMAGE');
+    const res = v.landmarker.detect(c);
+    if (res.faceLandmarks?.length) {
+      pts = res.faceLandmarks[0].map((q) => [q.x * c.width, q.y * c.height, q.z * c.width]);
+      blend = Object.fromEntries(res.faceBlendshapes[0].categories.map((x) => [x.categoryName, x.score]));
+      let mask = null;
+      try {
+        const seg = v.segmenter.segment(c), cm = seg.confidenceMasks[0];
+        mask = { f: cm.getAsFloat32Array().slice(), w: cm.width, h: cm.height };
+        seg.close();
+      } catch { /* correct by colour alone */ }
+      p.skin = matchSkin(c, pts, state.photo, state.pts, mask);
+    }
+  } catch (e) { console.warn('measuring the painting', e); }
+  state.paint = p;
+  state.show = 'paint';
+  syncPaintUI();
+  redraw();
+  renderPaint();
+  if (pts) {
+    p.a = state.fs.analyze(pts, blend);
+    if (state.cnn) p.read = await classify(cropFace(c, pts)).catch(() => null);
+  }
+  p.measured = true;
+  if (state.paint === p) { renderReading(); renderCompass(); renderPaint(); }
+}
+
+// A caricature moves a face further from the average along its own direction (Benson & Perrett
+// 1991). How well the painting's face-shape direction matches the photo's, against 4,000 other faces.
+function likeness(zPhoto, zPaint) {
+  const fs = state.fs, K = zPhoto.length;
+  const len = (v, o = 0) => { let s = 0; for (let k = 0; k < K; k++) s += v[o + k] ** 2; return Math.sqrt(s); };
+  const cos = (v, o = 0) => { let s = 0; for (let k = 0; k < K; k++) s += zPhoto[k] * v[o + k]; return s / (len(zPhoto) * len(v, o) || 1); };
+  const c = cos(zPaint);
+  let below = 0;
+  for (let i = 0; i < fs.nSample; i++) if (cos(fs.sampleZ, i * K) < c) below++;
+  return { cos: c, rank: below / fs.nSample, further: len(zPaint) / (len(zPhoto) || 1) };
+}
+
+function setPaintBusy(text) {
+  el.stage.classList.toggle('painting', !!text);
+  if (text) el.paintStep.textContent = text;
+}
+
+function showPaintMsg(text, warn = false) {
+  el.paintMsg.textContent = text;
+  el.paintMsg.classList.toggle('warn', warn);
+}
+
+function syncPaintUI() {
+  const has = !!state.paint?.img;
+  el.showSeg.hidden = !has;
+  el.showSeg.querySelectorAll('[data-show]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.show === state.show));
+  el.paint.disabled = painting;
+  el.paint.querySelector('span').textContent = painting ? 'Painting…' : has ? 'Paint again' : 'Paint it like a caricaturist';
+  document.querySelectorAll('[data-paint-style]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.paintStyle === state.settings.paintStyle));
+}
+
+// Any change to the warp shows the warp again; the last painting stays one tap away.
+function showWarp() {
+  if (state.show !== 'warp') { state.show = 'warp'; syncPaintUI(); }
+}
+
 // ---------------------------------------------------------------- insights
 // "Mixed" when no single reading clearly wins: the top two are within 12 points, or
 // the top one is under 40%.
@@ -395,11 +658,70 @@ function mixedInfo() {
 function renderInsights() {
   el.insights.innerHTML = `
     <article class="card" id="cReading"></article>
+    <article class="card" id="cPaint"></article>
     <article class="card" id="cEvidence"></article>
     <article class="card" id="cCompass"></article>
     <article class="card" id="cFeatures"></article>
     <article class="card notes" id="cNotes"></article>`;
-  renderReading(); renderEvidence(); renderCompass(); renderFeatures(); renderNotes();
+  renderReading(); renderPaint(); renderEvidence(); renderCompass(); renderFeatures(); renderNotes();
+}
+
+// Percentile on the side of the photo's word ("broad nose": how many faces are narrower).
+const sidePct = (photoFeat, f) => {
+  const v = Math.min(99.9, (photoFeat.pct >= 0.5 ? f.pct : 1 - f.pct) * 100);
+  return v >= 99 ? v.toFixed(1) : String(Math.round(v));
+};
+
+function renderPaint() {
+  const box = $('#cPaint');
+  if (!box) return;
+  const p = state.paint, feats = painterFeatures(state.a), m = mixedInfo();
+  if (!p) {
+    const expr = m.mixed ? 'Keep the mixed expression as it is'
+      : state.top === 'Neutral' ? 'Keep the calm expression and sharpen its faint signals'
+        : `Push the ${EMOTION_INFO[state.top].word} expression further, through the muscles in the evidence below`;
+    box.innerHTML = `
+      <h2>The artist's brief</h2>
+      <p class="sub">Tap <b>Paint it</b> and an AI painter gets the measured warp, your photo for the likeness, and a brief built only from these measurements:</p>
+      <ul class="brief">${feats.map((f) => `<li>Push the <b>${f.pct >= 0.5 ? f.high : f.low}</b> (more so than ${sidePct(f, f)}% of faces)</li>`).join('')
+        || '<li>No single feature stands out reliably, so the head size and the expression carry it</li>'}
+        <li>${expr}</li></ul>
+      <p class="note">The preset sets how far the painter goes: <b>Lab</b> keeps the likeness exactly, <b>Classic</b> pushes a little further, <b>Wild</b> much further (the likeness may drift).</p>`;
+    return;
+  }
+  const b = p.brief || { features: [], expression: '' };
+  let measured = '<p class="note">Measuring the painting…</p>';
+  if (p.measured && !p.a) measured = '<p class="note">The face in this painting is too stylised for the landmark model to measure.</p>';
+  if (p.a) {
+    const lk = likeness(state.a.z, p.a.z);
+    const rows = feats.map((f) => {
+      const g = p.a.feats.find((x) => x.id === f.id);
+      return `<span>${cap(f.pct >= 0.5 ? f.high : f.low)}</span><span>${g?.reliable
+        ? `${sidePct(f, f)}% → ${sidePct(f, g)}% of faces` : `${sidePct(f, f)}% → not measurable (the expression moves it)`}</span>`;
+    }).join('');
+    const others = lk.rank >= 0.9995 ? 'all 4,000 other faces' : `${Math.round(lk.rank * 100)}% of 4,000 other faces`;
+    const verdict = lk.rank >= 0.9 && lk.further > 1.05
+      ? `That is a caricature by the textbook definition: the painting sits ${lk.further.toFixed(1)}× as far from the average face as your photo, in your own direction. Its face shape points your way more closely than ${others} do.`
+      : lk.rank >= 0.9
+        ? `The painting kept your direction in face space (closer to it than ${others}) but is not further from the average than your photo, so it is more portrait than caricature.`
+        : `The painting drifted from your face shape: it points your way more closely than only ${others}. The Lab or Classic preset keeps more of the likeness.`;
+    measured = `
+      <h3 class="mini">What the painting did, measured</h3>
+      ${rows ? `<div class="delta">${rows}</div>` : ''}
+      <p class="callout">${verdict}</p>`;
+  }
+  const skin = p.skin
+    ? `<p class="note">Skin colour put back: the painter drew it ${p.skin.from > p.skin.to ? 'lighter' : 'darker'} <i class="sw" style="background:${p.skin.painted}"></i> than your photo shows <i class="sw" style="background:${p.skin.yours}"></i> (lightness ${p.skin.from} instead of ${p.skin.to} on the CIELAB scale), so the app corrected it, ${p.skin.whites
+      ? 'judging both against the whites of the eyes so the room\'s lighting does not count'
+      : 'half way, because the whites of the eyes were not visible to judge the lighting by'}. Image models tend to lighten skin.</p>`
+    : '';
+  box.innerHTML = `
+    <h2>The artist's brief</h2>
+    <p class="sub">${cap(PAINT_STYLES[b.style] || 'painting')}, told to ${STRENGTH_WORDS[b.strength] || 'push a little further'}:</p>
+    <ul class="brief">${b.features.map((t) => `<li>${esc(cap(t))}</li>`).join('')}${b.expression ? `<li>${esc(b.expression)}</li>` : ''}</ul>
+    ${measured}
+    ${skin}
+    <p class="note">Painted by FLUX.2 [klein] on Cloudflare Workers AI from the measured warp and your photo. Measurements of a painting are approximate: the landmark model was trained on photos.</p>`;
 }
 
 function renderReading() {
@@ -413,17 +735,21 @@ function renderReading() {
       ? 'The eyes narrow along with the mouth (AU6 with AU12): the "Duchenne" pattern people read as a felt smile.'
       : 'The mouth smiles but the eyes barely join in: people often read that as a polite or social smile.';
   }
-  const cp = state.cari?.probs;
+  const cp = state.cari?.probs, pp = state.paint?.read?.probs;
   const i = EMOTIONS.indexOf(top);
   const pct = (v) => `${Math.round(v * 100)}%`;
   const read = cp ? `
     <div class="read" style="--emo:${info.color}">
       <span>Photo</span><div class="meter ghost"><i style="width:${pct(p[i])}"></i></div><b>${pct(p[i])}</b>
-      <span>Caricature</span><div class="meter"><i style="width:${pct(cp[i])}"></i></div><b>${pct(cp[i])}</b>
+      <span>Warp</span><div class="meter"><i style="width:${pct(cp[i])}"></i></div><b>${pct(cp[i])}</b>
+      ${pp ? `<span>Painting</span><div class="meter"><i style="width:${pct(pp[i])}"></i></div><b>${pct(pp[i])}</b>` : ''}
     </div>
-    <p class="sub">${cp[i] > p[i] + 0.02
-      ? `Turned up, the expression reads as ${info.word} more clearly: ${Math.round((cp[i] - p[i]) * 100)} points more.`
-      : cp[i] < p[i] - 0.02 ? 'This setting makes the expression harder to read. Try more Expression, or Lab strength.' : 'About as readable as the photo at this setting.'}</p>`
+    <p class="sub">${pp
+      ? (pp[i] > p[i] + 0.02 ? `The painting reads as ${info.word} more clearly than the photo: ${Math.round((pp[i] - p[i]) * 100)} points more.`
+        : pp[i] < p[i] - 0.02 ? `The painting reads as ${info.word} less clearly than the photo (${Math.round((p[i] - pp[i]) * 100)} points less).` : 'The painting reads about as clearly as the photo.')
+      : cp[i] > p[i] + 0.02
+        ? `Turned up, the expression reads as ${info.word} more clearly: ${Math.round((cp[i] - p[i]) * 100)} points more.`
+        : cp[i] < p[i] - 0.02 ? 'This setting makes the expression harder to read. Try more Expression, or Lab strength.' : 'About as readable as the photo at this setting.'}</p>`
     : (state.cnn ? '<p class="sub">Measuring how the caricature reads…</p>' : '');
   const order = EMOTIONS.map((e, k) => [e, k]).sort((x, y) => (cp ? cp[y[1]] + p[y[1]] : p[y[1]]) - (cp ? cp[x[1]] + p[x[1]] : p[x[1]]));
   box.style.setProperty('--emo', info.color);
@@ -439,7 +765,7 @@ function renderReading() {
       <div class="bar" style="--c:${EMOTION_INFO[e].color}"><span>${e}</span>
         <div class="track"><i class="p" style="width:${pct(p[k])}"></i>${cp ? `<i class="c" style="width:${pct(cp[k])}"></i>` : ''}</div>
         <b>${pct(cp ? cp[k] : p[k])}</b></div>`).join('')}</div>
-    <div class="legend"><span><i style="box-shadow:inset 0 0 0 1.5px var(--ink)"></i>photo</span>${cp ? '<span><i style="background:var(--ink)"></i>caricature</span>' : ''}</div>
+    <div class="legend"><span><i style="box-shadow:inset 0 0 0 1.5px var(--ink)"></i>photo</span>${cp ? '<span><i style="background:var(--ink)"></i>warp</span>' : ''}</div>
     <p class="note">${state.cnn
       ? `Scores blend a neural network trained on how people labelled faces in AffectNet (${Math.round(100 - 100 * ruleWeight(state.cnn.probs))}%) with the muscle-movement rules below (${Math.round(100 * ruleWeight(state.cnn.probs))}%; they count for more when the network is unsure). AffectNet's own annotators agreed only about 61% of the time, so treat this as a likely reading, not a verdict on how you feel.`
       : 'From the muscle-movement rules alone (the expression network did not load).'}</p>`;
@@ -484,6 +810,11 @@ function renderCompass() {
     const [cx, cy] = P(cari.valence, cari.arousal);
     arrow = `<line x1="${px}" y1="${py}" x2="${cx}" y2="${cy}" stroke="#1f1b16" stroke-width="2" marker-end="url(#ah)"/><circle cx="${cx}" cy="${cy}" r="7" fill="#1f1b16"/>`;
   }
+  const painted = state.paint?.read;
+  if (painted) {
+    const [qx, qy] = P(painted.valence, painted.arousal);
+    arrow += `<line x1="${px}" y1="${py}" x2="${qx}" y2="${qy}" stroke="#e4572e" stroke-width="2" stroke-dasharray="4 4"/><circle cx="${qx}" cy="${qy}" r="7" fill="#e4572e"/>`;
+  }
   box.innerHTML = `
     <h2>Emotion compass</h2>
     <p class="sub">Russell's circumplex: pleasant ↔ unpleasant across, calm ↔ activated up the middle. Valence and arousal come from the same network.</p>
@@ -499,7 +830,7 @@ function renderCompass() {
       <circle cx="${px}" cy="${py}" r="7" fill="#fff" stroke="#1f1b16" stroke-width="2.5"/>
       ${arrow}
     </svg>
-    <div class="legend"><span><i style="box-shadow:inset 0 0 0 2px var(--ink)"></i>photo</span>${cari ? '<span><i style="background:var(--ink)"></i>caricature</span>' : ''}</div>`;
+    <div class="legend"><span><i style="box-shadow:inset 0 0 0 2px var(--ink)"></i>photo</span>${cari ? '<span><i style="background:var(--ink)"></i>warp</span>' : ''}${painted ? '<span><i style="background:#e4572e"></i>painting</span>' : ''}</div>`;
 }
 
 function renderFeatures() {
@@ -596,6 +927,7 @@ function syncControls() {
   document.querySelectorAll('[data-style]').forEach((b) => b.setAttribute('aria-pressed', +b.dataset.style === s.style));
   document.querySelectorAll('[data-norm]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.norm === s.norm));
   $('#clarity').checked = s.clarity;
+  syncPaintUI();
 }
 
 function wire() {
@@ -609,16 +941,19 @@ function wire() {
   el.file.onchange = () => { fromFile(el.file.files[0]); el.file.value = ''; };
 
   const slide = (id, key) => {
-    $(id).oninput = (e) => { state.settings[key] = +e.target.value; state.settings.preset = null; syncControls(); scheduleRedraw(); };
+    $(id).oninput = (e) => { state.settings[key] = +e.target.value; state.settings.preset = null; showWarp(); syncControls(); scheduleRedraw(); };
   };
   slide('#sId', 'identity'); slide('#sEx', 'expression'); slide('#sHead', 'head');
   document.querySelectorAll('[data-preset]').forEach((b) => b.onclick = () => {
     Object.assign(state.settings, PRESETS[b.dataset.preset], { preset: b.dataset.preset });
-    syncControls(); scheduleRedraw();
+    showWarp(); syncControls(); scheduleRedraw();
   });
-  document.querySelectorAll('[data-style]').forEach((b) => b.onclick = () => { state.settings.style = +b.dataset.style; syncControls(); redraw(); });
-  document.querySelectorAll('[data-norm]').forEach((b) => b.onclick = () => { state.settings.norm = b.dataset.norm; syncControls(); scheduleRedraw(); });
-  $('#clarity').onchange = (e) => { state.settings.clarity = e.target.checked; scheduleRedraw(); };
+  document.querySelectorAll('[data-style]').forEach((b) => b.onclick = () => { state.settings.style = +b.dataset.style; showWarp(); syncControls(); redraw(); });
+  document.querySelectorAll('[data-norm]').forEach((b) => b.onclick = () => { state.settings.norm = b.dataset.norm; showWarp(); syncControls(); scheduleRedraw(); });
+  $('#clarity').onchange = (e) => { state.settings.clarity = e.target.checked; showWarp(); scheduleRedraw(); };
+  document.querySelectorAll('[data-paint-style]').forEach((b) => b.onclick = () => { state.settings.paintStyle = b.dataset.paintStyle; syncPaintUI(); });
+  el.paint.onclick = paintIt;
+  el.showSeg.querySelectorAll('[data-show]').forEach((b) => b.onclick = () => { state.show = b.dataset.show; syncPaintUI(); redraw(); });
 
   const cmp = $('#compare');
   const down = (e) => {
@@ -636,7 +971,7 @@ function wire() {
   cmp.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') down(e); });
   cmp.addEventListener('keyup', up);
 
-  $('#pushes').onclick = (e) => { state.pushes = !state.pushes; e.currentTarget.setAttribute('aria-pressed', state.pushes); redraw(); };
+  $('#pushes').onclick = (e) => { state.pushes = !state.pushes; e.currentTarget.setAttribute('aria-pressed', state.pushes); if (state.pushes) showWarp(); redraw(); };
   $('#save').onclick = () => el.out.toBlob((b) => {
     const a = document.createElement('a');
     a.href = URL.createObjectURL(b); a.download = 'caricature.png'; a.click();
@@ -660,7 +995,15 @@ async function samples() {
       const b = document.createElement('button');
       b.type = 'button'; b.title = s.title; b.setAttribute('aria-label', `Try the sample: ${s.title}`);
       b.innerHTML = `<img src="${at(`samples/${s.thumb}`)}" alt="">`;
-      b.onclick = () => { ensureEmotionModel().catch(() => {}); fromUrl(at(`samples/${s.file}`)); };
+      // Samples come with a painting made earlier from the Classic preset, so they show the whole
+      // result without spending a painting.
+      b.onclick = async () => {
+        ensureEmotionModel().catch(() => {});
+        if (await fromUrl(at(`samples/${s.file}`)) && s.painted) {
+          await adoptPainting(await loadImage(at(`samples/${s.painted}`)), s.brief);
+          showPaintMsg('This sample was painted ahead of time. Tap Paint again for a fresh take.');
+        }
+      };
       el.samples.append(b);
     }
   } catch { /* no samples */ }
@@ -676,12 +1019,19 @@ function hexRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) / 255
 wire();
 syncControls();
 samples();
-// Test hook: ?demo=<image url>&preset=wild&style=1&pushes=1
+// Test hook: ?demo=<image url>&preset=wild&style=1&pushes=1, plus &paint=1 (ask for a painting,
+// &paintStyle=pop) or &painted=<image url> (adopt a finished painting without calling the painter).
 const q = new URLSearchParams(location.search);
 if (q.get('demo')) {
   if (PRESETS[q.get('preset')]) Object.assign(state.settings, PRESETS[q.get('preset')], { preset: q.get('preset') });
   if (q.has('style')) state.settings.style = +q.get('style');
+  for (const [k, key] of [['id', 'identity'], ['ex', 'expression'], ['head', 'head'], ['focus', 'focus']]) if (q.has(k)) state.settings[key] = +q.get(k);
   if (q.get('norm')) state.settings.norm = q.get('norm');
+  if (PAINT_STYLES[q.get('paintStyle')]) state.settings.paintStyle = q.get('paintStyle');
   state.pushes = q.get('pushes') === '1';
-  fromUrl(q.get('demo')).catch((e) => fail(String(e)));
+  fromUrl(q.get('demo')).then(async (ok) => {
+    if (!ok) return;
+    if (q.get('paint') === '1') await paintIt();
+    else if (q.get('painted')) await adoptPainting(await loadImage(q.get('painted')), { style: 'gouache', strength: 'bold', features: [], expression: '' });
+  }).catch((e) => fail(String(e)));
 }

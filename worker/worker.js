@@ -1,18 +1,27 @@
 /*
- * caricature-brain — writes the "caricaturist's notes" for the caricature app.
+ * caricature-brain — the caricature app's server side. Two jobs:
  *
- * The page POSTs /notes with NUMBERS ONLY (emotion scores, Action Unit
- * intensities, feature percentiles); the photo never leaves the browser.
- * Everything is checked against fixed lists here and the facts are rebuilt
- * server-side, so no free text from the request reaches the model.
- * Cascade: Groq llama-3.3-70b (if key) -> Gemini flash (if key)
+ * POST /notes  writes the "caricaturist's notes" from NUMBERS ONLY (emotion scores, Action Unit
+ *   intensities, feature percentiles). Everything is checked against fixed lists here and the
+ *   facts are rebuilt server-side, so no free text from the request reaches the model.
+ *   Cascade: Groq llama-3.3-70b (if key) -> Gemini flash (if key)
  *   -> Workers AI llama-3.3-70b -> llama-4-scout -> llama-3.1-8b (no key needed).
+ * POST /paint  paints the caricature, only when the visitor taps Paint: two JPEGs of at most
+ *   512 px (the measured warp and the photo, framed alike) plus the same kind of numbers. The
+ *   prompt is assembled here from fixed phrases, FLUX.2 [klein] 4B on Workers AI paints it
+ *   (zero data retention), and nothing is stored.
  * Rate limits: salted-hash per IP + a global daily cap, in KV, 2-day expiry.
  */
 
 const PER_IP_PER_DAY = 30;
 const GLOBAL_PER_DAY = 400; // KV free tier: 1k writes/day account-wide; 2 writes/request
 const MAX_TOKENS = 420;
+
+// ~120 neurons a painting: 70 a day fit the 10,000-neuron free allocation alongside the notes.
+const PAINT_MODEL = '@cf/black-forest-labs/flux-2-klein-4b';
+const PAINT_PER_IP = 8, PAINT_GLOBAL = 70;
+const PAINT_W = 768, PAINT_H = 960, MAX_JPEG = 200000;
+const PAINT_ORIGIN = /^(https:\/\/vaibhavkumar\.is-a\.dev|http:\/\/(localhost|127\.0\.0\.1)(:\d+)?)$/;
 
 const EMOTIONS = ['Anger', 'Contempt', 'Disgust', 'Fear', 'Happiness', 'Neutral', 'Sadness', 'Surprise'];
 const WORD = { Anger: 'angry', Contempt: 'contemptuous', Disgust: 'disgusted', Fear: 'afraid', Happiness: 'happy',
@@ -32,6 +41,102 @@ const FEATURES = {
   'Lip fullness': ['thin lips', 'full lips'], 'Nose-to-lip gap': ['short upper lip', 'long upper lip'],
   'Chin length': ['short chin', 'long chin'],
 };
+
+// ---- painting: every phrase the painter can be told is in these tables ----
+const STYLES = {
+  painted: 'a detailed hand-painted magazine caricature in oils, soft realistic modelling and rich colour, plain pale background',
+  gouache: 'gouache and coloured pencil, loose expressive brush strokes, soft painted shading, plain light grey background',
+  ink: 'confident black ink lines with loose watercolour washes on white paper',
+  pop: 'bold pop-art comic style: thick black outlines, flat bright colours and halftone dots, plain bright background',
+};
+// Each measured feature word -> [what it is, how a caricaturist pushes it].
+const PUSH = {
+  'round, wide face': ['the round, wide face', 'rounder and wider'], 'long, narrow face': ['the long, narrow face', 'longer and narrower'],
+  'tapered jaw': ['the tapered jaw', 'narrower, almost to a point'], 'broad, square jaw': ['the broad, square jaw', 'broader and squarer'],
+  'close-set eyes': ['the close-set eyes', 'closer together'], 'wide-set eyes': ['the wide-set eyes', 'further apart'],
+  'small eyes': ['the small eyes', 'smaller'], 'large eyes': ['the large eyes', 'bigger'],
+  'narrow, hooded eyes': ['the hooded eyes', 'heavier and narrower'], 'round, open eyes': ['the round, open eyes', 'rounder and wider open'],
+  'down-turned eyes': ['the down-turned eyes', 'more down-turned'], 'up-turned eyes': ['the up-turned eyes', 'more up-turned'],
+  'low, heavy brows': ['the low, heavy brows', 'lower and heavier'], 'high-set brows': ['the high-set brows', 'higher, with a taller forehead'],
+  'short nose': ['the short nose', 'shorter, button-like'], 'long nose': ['the long nose', 'longer'],
+  'narrow nose': ['the narrow nose', 'thinner and sharper'], 'broad nose': ['the broad nose', 'wider and fleshier'],
+  'small mouth': ['the small mouth', 'smaller'], 'wide mouth': ['the wide mouth', 'wider'],
+  'thin lips': ['the thin lips', 'thinner'], 'full lips': ['the full lips', 'fuller'],
+  'short upper lip': ['the short upper lip', 'shorter, the nose closer to the mouth'], 'long upper lip': ['the long upper lip', 'longer'],
+  'short chin': ['the short chin', 'smaller, almost tucked away'], 'long chin': ['the long chin', 'longer'],
+};
+// How hard the painter pushes; the page picks it from the preset (Lab / Classic / Wild).
+const STRENGTH = {
+  likeness: { lead: 'Repaint image 0 as a hand-painted caricature by a top caricature artist', more: '', expr: '' },
+  bold: { lead: 'Repaint image 0 as a hand-painted caricature by a top caricature artist', more: '', expr: 'a little further' },
+  wild: { lead: 'Repaint image 0 as an extreme caricature by a top caricature painter', more: 'much ', expr: 'much further' },
+};
+const EXPR = {
+  // The cues that tell an emotion from its usual confusion: a laugh's corners go UP (a wide-open
+  // mouth alone reads as surprise), surprise has round raised brows and a slack jaw (brows drawn
+  // together and a stretched mouth read as fear).
+  Happiness: ['the smile', (au) => [au.AU26 >= 0.4 ? 'a wide laughing grin with the mouth corners pulled up high' : 'a bigger, toothier grin with the corners pulled up',
+    au['AU6/7'] >= 0.5 ? 'cheeks bunched up and eyes squeezed into crescents' : 'cheeks lifted', 'brows relaxed']],
+  Surprise: ['the surprise', () => ['eyebrows lifted high in smooth arches, the forehead wrinkled', 'the jaw hanging loose in a round, amazed O', 'an amazed look']],
+  Anger: ['the anger', () => ['brows slammed down and together', 'a hard glare', 'lips pressed tight']],
+  Sadness: ['the sadness', () => ['inner brows raised and pinched', 'mouth corners pulled down', 'heavy eyelids']],
+  Fear: ['the fear', () => ['eyes stretched wide', 'brows raised and drawn together', 'mouth stretched sideways']],
+  Disgust: ['the disgust', () => ['nose wrinkled', 'upper lip curled up']],
+  // No "not a smile": image models tend to draw whatever a prompt names, negated or not.
+  Contempt: ['the smirk', () => ['a lopsided mouth with only one corner tucked up and back, the other corner flat', 'a sly, sceptical, unimpressed look']],
+};
+// The faint signals of a calm face (Action Units at 0.3 or more), sharpened rather than replaced.
+const FAINT = {
+  AU4: 'brows drawn slightly lower', AU24: 'lips pressed together', AU12: 'a faint half-smile', AU14: 'a wry, dimpled mouth corner',
+  AU1: 'inner brows slightly raised', AU2: 'brows slightly raised', AU15: 'mouth corners turned slightly down',
+  AU43: 'heavy-lidded eyes', 'AU6/7': 'a slight squint',
+};
+
+// The painter's brief: the prompt, and the same choices in plain words for the page.
+function paintBrief(b) {
+  const style = STYLES[b?.style] ? b.style : 'gouache';
+  const strength = STRENGTH[b?.strength] ? b.strength : 'bold';
+  const S = STRENGTH[strength];
+  const top = EMOTIONS.includes(b?.emotion?.top) ? b.emotion.top : 'Neutral';
+  const mixed = b?.emotion?.mixed === true;
+  const au = {};
+  for (const u of Array.isArray(b?.aus) ? b.aus : []) if (AUS[u?.id] && num(u.intensity, 0, 1) !== null) au[u.id] = u.intensity;
+  const feats = (Array.isArray(b?.features) ? b.features : [])
+    .filter((f) => FEATURES[f?.label]?.includes(f.word) && PUSH[f.word]).slice(0, 3)
+    .map((f) => `${PUSH[f.word][0]} ${S.more}${PUSH[f.word][1]}`);
+  const skin = /^#[0-9a-f]{6}$/i.test(b?.skin || '') ? b.skin.toLowerCase() : null;
+
+  let shape, expression;
+  if (strength === 'likeness') {
+    shape = 'Keep every proportion of image 0 exactly: the big head on the small body, the face shape, the size and position of the eyes, nose and mouth.';
+    expression = 'Keep the expression exactly as in image 0. Draw it with the confident, playful lines of a caricaturist.';
+  } else {
+    shape = strength === 'wild'
+      ? `Keep the big head on the small body from image 0 and exaggerate even more, like a professional caricaturist${feats.length ? `: ${feats.join(', ')}` : ''}.`
+      : `Keep the proportions of image 0, the big head on the small body, and push the same exaggerations a little further${feats.length ? `: ${feats.join(', ')}` : ''}.`;
+    if (mixed) expression = 'Keep the ambiguous expression exactly as it is.';
+    else if (EXPR[top]) expression = `Push ${EXPR[top][0]} ${S.expr}: ${EXPR[top][1](au).join(', ')}.`;
+    else {
+      const faint = Object.keys(FAINT).filter((k) => au[k] >= 0.3).sort((x, y) => au[y] - au[x]).slice(0, 2).map((k) => FAINT[k]);
+      expression = faint.length ? `Keep the calm expression and sharpen its faint signals: ${faint.join(', ')}.` : 'Keep the calm expression.';
+    }
+  }
+  const likeness = `The person must look exactly like image 1: the same skin colour (${skin ? `${skin}, ` : ''}never lighter), hair, facial hair, eyes and clothing.`;
+  const prompt = [`${S.lead}: ${STYLES[style]}, no text, no signature.`, shape, expression, likeness].join(' ');
+  return { prompt, shown: { style, strength, features: strength === 'likeness' ? [] : feats, expression } };
+}
+
+// Width and height from a baseline or progressive JPEG's frame header; null if it is not a JPEG.
+function jpegSize(u8) {
+  if (u8[0] !== 0xff || u8[1] !== 0xd8) return null;
+  for (let i = 2; i + 9 < u8.length;) {
+    if (u8[i] !== 0xff) return null;
+    const m = u8[i + 1], len = (u8[i + 2] << 8) | u8[i + 3];
+    if (m >= 0xc0 && m <= 0xcf && m !== 0xc4 && m !== 0xc8 && m !== 0xcc) return { h: (u8[i + 5] << 8) | u8[i + 6], w: (u8[i + 7] << 8) | u8[i + 8] };
+    i += 2 + len;
+  }
+  return null;
+}
 
 const SYSTEM = `You are the voice of a caricature app: a warm, witty caricaturist who also knows the science of facial expression (FACS, Ekman; Calder's expression caricatures; Barrett et al. 2019).
 
@@ -148,12 +253,56 @@ function cors(origin) {
     'access-control-allow-headers': 'content-type', 'content-type': 'application/json' };
 }
 
+const reply = (obj, status, headers) => new Response(JSON.stringify(obj), { status, headers });
+
+async function paint(req, env) {
+  const origin = req.headers.get('origin');
+  // Browsers always send Origin on a cross-site POST: only the app's own pages may spend paintings.
+  if (origin && !PAINT_ORIGIN.test(origin)) return reply({ error: 'origin not allowed' }, 403, { 'content-type': 'application/json' });
+  const headers = cors(origin);
+  if (+(req.headers.get('content-length') || 0) > 2 * MAX_JPEG + 10000) return reply({ error: 'too big' }, 413, headers);
+  let form, b;
+  try { form = await req.formData(); b = JSON.parse(form.get('facts') || ''); } catch { return reply({ error: 'bad request' }, 400, headers); }
+  const imgs = [];
+  for (const f of [form.get('warp'), form.get('photo')]) {
+    if (!f || typeof f.arrayBuffer !== 'function' || f.size > MAX_JPEG) return reply({ error: 'bad image' }, 400, headers);
+    const u8 = new Uint8Array(await f.arrayBuffer()), size = jpegSize(u8);
+    if (!size || size.w > 512 || size.h > 512) return reply({ error: 'bad image' }, 400, headers);
+    imgs.push(new Blob([u8], { type: 'image/jpeg' }));
+  }
+  const brief = paintBrief(b);
+
+  const day = new Date().toISOString().slice(0, 10);
+  const ip = await ipKey(req, env.IP_SALT || 'caricature');
+  if (!(await bump(env, `paint:ip:${ip}:${day}`, PAINT_PER_IP)) || !(await bump(env, `paint:global:${day}`, PAINT_GLOBAL)))
+    return reply({ busy: true, limit: true }, 429, headers);
+
+  const fd = new FormData();
+  fd.append('prompt', brief.prompt);
+  fd.append('input_image_0', imgs[0], 'warp.jpg');
+  fd.append('input_image_1', imgs[1], 'photo.jpg');
+  fd.append('width', String(PAINT_W));
+  fd.append('height', String(PAINT_H));
+  const body = new Request('http://paint', { method: 'POST', body: fd });   // serialises the form with its boundary
+  const t0 = Date.now();
+  try {
+    const out = await env.AI.run(PAINT_MODEL, { multipart: { body: body.body, contentType: body.headers.get('content-type') } });
+    if (!out?.image) throw new Error('no image');
+    return reply({ image: out.image, brief: brief.shown, model: PAINT_MODEL, ms: Date.now() - t0 }, 200, headers);
+  } catch (e) {
+    console.log('paint failed: ' + String(e).slice(0, 300));
+    const refused = /nsfw|safety|moderat|flagged|policy/i.test(String(e));
+    return reply(refused ? { error: 'refused' } : { busy: true }, refused ? 422 : 503, headers);
+  }
+}
+
 export default {
   async fetch(req, env) {
     const headers = cors(req.headers.get('origin'));
     if (req.method === 'OPTIONS') return new Response(null, { headers });
     const url = new URL(req.url);
     if (req.method === 'GET') return new Response(JSON.stringify({ ok: true, service: 'caricature-brain' }), { headers });
+    if (req.method === 'POST' && url.pathname === '/paint') return paint(req, env);
     if (req.method !== 'POST' || url.pathname !== '/notes') return new Response(JSON.stringify({ error: 'not found' }), { status: 404, headers });
     if (+(req.headers.get('content-length') || 0) > 8000) return new Response(JSON.stringify({ error: 'too big' }), { status: 413, headers });
 

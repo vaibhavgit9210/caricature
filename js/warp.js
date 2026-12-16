@@ -37,8 +37,21 @@ export function faceFrame(src) {
 export function buildWarp({ src, dst, imgW, imgH, outW, outH, head = 1.25, gridW = 96, gridH = 120 }) {
   const F = faceFrame(src);
   const H = (p) => add(F.pivot, mul(sub(p, F.pivot), head));
-  const body = 1 - 0.3 * (head - 1);
-  const B = (p) => add(F.pivot, mul(sub(p, F.pivot), body));
+  // Caricature proportions: as the head grows, the body shrinks and the neck stretches,
+  // so the head reads big against the body (framing alone would undo a plain head scale).
+  const body = Math.max(0.55, 1 - 0.75 * (head - 1));
+  const neck = mul(F.down, 0.3 * F.h * Math.max(0, head - 1));
+  const B = (p) => add(add(F.pivot, mul(sub(p, F.pivot), body)), neck);
+  // Output -> photo for the frame border: the head's scale around the head, blending into
+  // the body's below the chin. Using the body's everywhere sets a magnified head against a
+  // shrunken background and the spline folds (a band of forehead above the hair).
+  const toPhoto = (q) => {
+    const v = ((q[0] - F.pivot[0]) * F.down[0] + (q[1] - F.pivot[1]) * F.down[1]) / (F.h * head);
+    const t = Math.min(1, Math.max(0, (v + 0.2) / 0.8)), w = t * t * (3 - 2 * t);
+    const a = add(F.pivot, mul(sub(q, F.pivot), 1 / head));
+    const b = add(F.pivot, mul(sub(sub(q, neck), F.pivot), 1 / body));
+    return add(a, mul(sub(b, a), w));
+  };
 
   // Control pairs: [caricature-space point, photo point].
   const pairs = [];
@@ -82,12 +95,11 @@ export function buildWarp({ src, dst, imgW, imgH, outW, outH, head = 1.25, gridW
   const toOut = (p) => [sigma * p[0] + tau[0], sigma * p[1] + tau[1]];
   const fromOut = (p) => [(p[0] - tau[0]) / sigma, (p[1] - tau[1]) / sigma];
 
-  // The frame's border is left undeformed.
   const ctl = pairs.map(([q, p]) => [toOut(q), p]);
   const nb = 8;
   for (let i = 0; i <= nb; i++) {
     for (const b of [[(i / nb) * outW, 0], [(i / nb) * outW, outH], [0, (i / nb) * outH], [outW, (i / nb) * outH]]) {
-      ctl.push([b, B(fromOut(b))]);
+      ctl.push([b, toPhoto(fromOut(b))]);
     }
   }
   const tps = fitTPS(dedupe(ctl, 0.75), outH);

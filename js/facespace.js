@@ -19,7 +19,7 @@ const REGIONS = {
 };
 
 // Which region a caricaturist would push harder when a named feature stands out.
-const FEATURE_REGION = {
+export const FEATURE_REGION = {
   faceLength: 'outline', jawWidth: 'outline', eyeSpacing: 'eyes', eyeSize: 'eyes', eyeOpen: 'eyes',
   eyeTilt: 'eyes', browHeight: 'brows', noseLength: 'nose', noseWidth: 'nose', mouthWidth: 'mouth',
   lipFullness: 'mouth', philtrum: 'mouth', chinLength: 'chin',
@@ -204,27 +204,22 @@ export class FaceSpace {
       const reliable = Math.min(...pts.map((l) => conf[l])) > 0.5;
       return { id: f.id, label: f.label, low: f.low, high: f.high, value, pct, z: probit(pct), reliable };
     });
-    const boost = this.regionBoost(feats.filter((f) => f.reliable));
+    const focus = this.regionBoost(feats.filter((f) => f.reliable));
 
-    return { X, S, s, R, t, yaw, pitch, kappa, bx, E, Nn, Dhat, DhatLocal, c, z, dist, distinctPct, feats, boost, conf };
+    return { X, S, s, R, t, yaw, pitch, kappa, bx, E, Nn, Dhat, DhatLocal, c, z, dist, distinctPct, feats, focus, conf };
   }
 
-  // Per-landmark multiplier: the region of a standout feature (|z| > 1) is pushed
-  // up to 45% harder, the way an artist leans on a person's "hook".
+  // Per-landmark extra push for the regions of the three most distinctive features,
+  // the way an artist leans on a person's "hook": 0.15-0.6, more for rarer features,
+  // less for the second and third. caricature()'s `focus` scales it.
   regionBoost(feats) {
-    const byRegion = {};
-    for (const f of feats) {
-      const r = FEATURE_REGION[f.id];
-      byRegion[r] = Math.max(byRegion[r] ?? 0, Math.abs(f.z));
-    }
-    const m = new Float32Array(N).fill(1);
-    for (const [r, zmax] of Object.entries(byRegion)) {
-      const extra = 0.3 * Math.max(0, Math.min(1.5, zmax - 1));
-      if (!extra) continue;
-      const w = this.regionW[r];
-      for (let l = 0; l < N; l++) m[l] += w[l] * extra;
-    }
-    for (let l = 0; l < N; l++) m[l] = Math.min(m[l], 1.6);
+    const top = [...feats].sort((x, y) => Math.abs(y.z) - Math.abs(x.z)).slice(0, 3);
+    const m = new Float32Array(N);
+    top.forEach((f, rank) => {
+      const extra = (0.15 + 0.3 * Math.min(1.5, Math.max(0, Math.abs(f.z) - 0.5))) * [1, 0.8, 0.6][rank];
+      const w = this.regionW[FEATURE_REGION[f.id]];
+      for (let l = 0; l < N; l++) m[l] = Math.max(m[l], w[l] * extra);
+    });
     return m;
   }
 
@@ -233,7 +228,8 @@ export class FaceSpace {
   //   expression - exaggeration of the expression (1 = photo)
   //   weights    - optional per-blendshape multipliers (emphasise the cues of one emotion)
   //   norm       - 'everyone' (balanced average) or 'lookalikes' (40 nearest faces)
-  caricature(a, { identity = 1, expression = 1, weights = null, norm = 'everyone' } = {}) {
+  //   focus      - how much harder the most distinctive features are pushed (0 = uniform)
+  caricature(a, { identity = 1, expression = 1, weights = null, norm = 'everyone', focus = 1 } = {}) {
     const D3 = N * 3, nE = this.exprIdx.length;
     // Extra activation per movement, softly capped: no movement goes more than 30% past
     // its full range (and not below -0.3), so a big grin stays a grin, not a grimace.
@@ -252,7 +248,7 @@ export class FaceSpace {
     const out = new Array(N);
     const { s, R, t } = a;
     for (let l = 0; l < N; l++) {
-      const v = [0, 0, 0], wl = (identity - 1) * a.boost[l] * a.conf[l];
+      const v = [0, 0, 0], wl = (identity - 1) * (1 + focus * a.focus[l]) * a.conf[l];
       for (let r = 0; r < 3; r++) {
         const d = l * 3 + r;
         v[r] = a.S[d] + wl * id[d] + Eamp[d] - t[r];

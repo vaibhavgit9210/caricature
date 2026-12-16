@@ -97,6 +97,9 @@ void main(){
   if (uStyle == 3) {                      // photo: the warped photograph, as in the lab studies
     o = vec4(mix(paper, src, inside), 1.0); return;
   }
+  if (uStyle == 4) {                      // the warped person cut out onto plain paper: what the AI painter gets
+    o = vec4(mix(uPaper, src, smoothstep(0.3, 0.7, k.a) * inside), 1.0); return;
+  }
   float mask = k.a * inside;
   float ink = l.r * inside, sil = l.g * inside;
   vec3 col;

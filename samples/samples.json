@@ -2,21 +2,63 @@
  {
   "file": "laugh.jpg",
   "thumb": "laugh-thumb.jpg",
-  "title": "Laughing"
+  "title": "Laughing",
+  "painted": "laugh-painted.jpg",
+  "brief": {
+   "style": "gouache",
+   "strength": "bold",
+   "features": [
+    "the up-turned eyes more up-turned"
+   ],
+   "expression": "Push the smile a little further: a wide laughing grin with the mouth corners pulled up high, cheeks bunched up and eyes squeezed into crescents, brows relaxed."
+  }
  },
  {
-  "file": "surprise.jpg",
-  "thumb": "surprise-thumb.jpg",
-  "title": "Surprised"
+  "file": "smirk.jpg",
+  "thumb": "smirk-thumb.jpg",
+  "title": "Smirking",
+  "painted": "smirk-painted.jpg",
+  "brief": {
+   "style": "gouache",
+   "strength": "bold",
+   "features": [
+    "the short upper lip shorter, the nose closer to the mouth",
+    "the tapered jaw narrower, almost to a point",
+    "the up-turned eyes more up-turned"
+   ],
+   "expression": "Push the smirk a little further: a lopsided mouth with only one corner tucked up and back, the other corner flat, a sly, sceptical, unimpressed look."
+  }
  },
  {
   "file": "anger.jpg",
   "thumb": "anger-thumb.jpg",
-  "title": "Scowling"
+  "title": "Scowling",
+  "painted": "anger-painted.jpg",
+  "brief": {
+   "style": "gouache",
+   "strength": "bold",
+   "features": [
+    "the tapered jaw narrower, almost to a point",
+    "the short upper lip shorter, the nose closer to the mouth",
+    "the narrow nose thinner and sharper"
+   ],
+   "expression": "Push the anger a little further: brows slammed down and together, a hard glare, lips pressed tight."
+  }
  },
  {
   "file": "sad.jpg",
   "thumb": "sad-thumb.jpg",
-  "title": "Sad"
+  "title": "Sad",
+  "painted": "sad-painted.jpg",
+  "brief": {
+   "style": "gouache",
+   "strength": "bold",
+   "features": [
+    "the tapered jaw narrower, almost to a point",
+    "the thin lips thinner",
+    "the narrow nose thinner and sharper"
+   ],
+   "expression": "Push the sadness a little further: inner brows raised and pinched, mouth corners pulled down, heavy eyelids."
+  }
  }
 ]
