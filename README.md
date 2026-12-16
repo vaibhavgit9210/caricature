@@ -60,7 +60,7 @@ A warped photo still looks like a filtered photo, however good the measurements 
 
   No free text from the page reaches the model.
 - **How far it goes** follows the preset: *Lab* keeps every proportion, *Classic* pushes the same exaggerations a little further, *Wild* much further. Wild is closest to a hand-drawn caricature, but the likeness can drift.
-- **The model:** FLUX.2 [klein] 4B on Workers AI. It takes about 3 seconds and costs about 120 neurons a painting, so the 10,000-neuron free allowance covers about 70 a day. The worker allows 8 a day per visitor and 70 in total. The 9B model kept likeness somewhat better at 12 times the cost, and FLUX.2 [dev] costs about 50 times as much.
+- **The model:** FLUX.2 [klein] 4B on Workers AI, in oil paint by default (also gouache, ink & wash, pop art). It takes about 3 seconds and costs about 120 neurons a painting, so the 10,000-neuron free allowance covers about 70 a day. The worker allows 8 a day per visitor and 70 in total. The 9B model kept likeness somewhat better at 12 times the cost, and FLUX.2 [dev] costs about 50 times as much.
 - **Skin colour is corrected.** Measured raw, every painting's skin came out 24–36 L* (CIELAB lightness) lighter than the photo's, even when the painter was told the hex colour. So the page measures the painting's skin at the same landmarks as the photo's and moves it back:
   - **Lightness** comes from the skin's luminance relative to the whites of the eyes, which works like a white balance. Without that, a fair face photographed in a dim room was darkened.
   - **Colour** is the photo's skin colour, minus the colour cast of its eye whites.

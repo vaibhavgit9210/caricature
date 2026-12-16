@@ -46,7 +46,7 @@ const state = {
   photo: null, mask: null, pts: null, blend: null, a: null, aus: null, rule: null, cnn: null, probs: null,
   cari: null, mesh: null, pushes: false, comparing: false, notes: null,
   paint: null, show: 'warp',   // the painting ({ img, brief, read, a, ... }) and which one the stage shows
-  settings: { ...PRESETS.classic, style: 0, clarity: true, norm: 'everyone', preset: 'classic', paintStyle: 'gouache' },
+  settings: { ...PRESETS.classic, style: 0, clarity: true, norm: 'everyone', preset: 'classic', paintStyle: 'painted' },
 };
 window.__cari = state;
 
