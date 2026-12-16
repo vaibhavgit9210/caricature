@@ -96,10 +96,14 @@ export function ruleEvidence(au) {
 // Per-expression-blendshape multipliers for the caricature: base 1, plus up to
 // `clarity` for the cues of the emotions the face is read as (weighted by probability).
 export function clarityWeights(exprNames, probs, clarity) {
+  const top = EMOTIONS[probs.indexOf(Math.max(...probs))];
   return exprNames.map((n) => {
     let w = 0;
     EMOTIONS.forEach((e, i) => { w += probs[i] * (DIAGNOSTIC[e][n] ?? 0); });
-    return 1 + clarity * w;
+    // A movement that signals some other emotion, and not the one people read, is pushed less:
+    // amplified, it muddies the reading (raised inner brows turn a smile anxious).
+    const off = DIAGNOSTIC[top][n] ? 0 : Math.max(0, ...EMOTIONS.map((e) => (e === top ? 0 : DIAGNOSTIC[e][n] ?? 0)));
+    return Math.max(0, 1 + clarity * w - 0.8 * off);
   });
 }
 

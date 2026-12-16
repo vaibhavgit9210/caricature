@@ -38,13 +38,13 @@ for (const name of names) {
   page.on('console', (m) => { if (['error', 'warning'].includes(m.type())) logs.push(`${m.type()}: ${m.text()}`); });
   page.on('pageerror', (e) => logs.push(`pageerror: ${e.message}`));
   const t0 = Date.now();
-  await page.goto(`http://localhost:${port}/?demo=/__test/${name}${process.env.QS || ''}`);
+  await page.goto(`http://localhost:${port}/?demo=/__test/${name}${process.env.QS || ''}`, { timeout: 120000 });
   try {
     await page.waitForFunction(() => window.__cari && ((window.__cari.view === 'result' && window.__cari.cari) || window.__cari.view === 'error'), { timeout: 180000, polling: 500 });
   } catch { logs.push('TIMEOUT'); }
   const info = await page.evaluate(() => {
     const s = window.__cari, E = ['Anger', 'Contempt', 'Disgust', 'Fear', 'Happiness', 'Neutral', 'Sadness', 'Surprise'];
-    if (s.view !== 'result') return { view: s.view, err: document.querySelector('#errMsg').textContent };
+    if (s.view !== 'result') return { view: s.view, err: document.querySelector('#errMsg').textContent, step: document.querySelector('#steps li.on')?.textContent };
     const fmt = (p) => p && Object.fromEntries(E.map((e, i) => [e, Math.round(p[i] * 100)]).filter(([, v]) => v >= 5));
     return {
       view: s.view, top: s.top, photo: fmt(s.probs), cnn: fmt(s.cnn?.probs), rule: fmt(s.rule), caricature: fmt(s.cari?.probs),

@@ -5,7 +5,7 @@
   "title": "Laughing",
   "painted": "laugh-painted.jpg",
   "brief": {
-   "style": "gouache",
+   "style": "painted",
    "strength": "bold",
    "features": [
     "the up-turned eyes more up-turned"
@@ -19,7 +19,7 @@
   "title": "Smirking",
   "painted": "smirk-painted.jpg",
   "brief": {
-   "style": "gouache",
+   "style": "painted",
    "strength": "bold",
    "features": [
     "the short upper lip shorter, the nose closer to the mouth",
@@ -35,7 +35,7 @@
   "title": "Scowling",
   "painted": "anger-painted.jpg",
   "brief": {
-   "style": "gouache",
+   "style": "painted",
    "strength": "bold",
    "features": [
     "the tapered jaw narrower, almost to a point",
@@ -51,7 +51,7 @@
   "title": "Sad",
   "painted": "sad-painted.jpg",
   "brief": {
-   "style": "gouache",
+   "style": "painted",
    "strength": "bold",
    "features": [
     "the tapered jaw narrower, almost to a point",

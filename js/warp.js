@@ -39,7 +39,7 @@ export function buildWarp({ src, dst, imgW, imgH, outW, outH, head = 1.25, gridW
   const H = (p) => add(F.pivot, mul(sub(p, F.pivot), head));
   // Caricature proportions: as the head grows, the body shrinks and the neck stretches,
   // so the head reads big against the body (framing alone would undo a plain head scale).
-  const body = Math.max(0.55, 1 - 0.75 * (head - 1));
+  const body = Math.max(0.5, 1 - 0.75 * (head - 1));
   const neck = mul(F.down, 0.3 * F.h * Math.max(0, head - 1));
   const B = (p) => add(add(F.pivot, mul(sub(p, F.pivot), body)), neck);
   // Output -> photo for the frame border: the head's scale around the head, blending into

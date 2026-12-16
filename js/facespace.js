@@ -28,6 +28,30 @@ export const FEATURE_REGION = {
 // Never amplified: gaze is not expression, and MediaPipe never outputs these two.
 const NOT_AMPLIFIED = /^eyeLook|^cheekSquint|^noseSneer/;
 
+// The features a caricaturist leans on: the most distinctive ones, one per region so nothing
+// contradicts, and never eye openness, which viewers read as expression (wide eyes look surprised).
+export function hookFeatures(feats) {
+  const seen = new Set();
+  return feats.filter((f) => f.reliable && f.id !== 'eyeOpen').sort((x, y) => Math.abs(y.z) - Math.abs(x.z))
+    .filter((f) => !seen.has(FEATURE_REGION[f.id]) && seen.add(FEATURE_REGION[f.id])).slice(0, 3);
+}
+
+// How far the caricaturist's push goes, as a share of the feature itself. A feature's spread
+// across faces is only 3-8% of its size, so a share of the difference stays under the ~10% change
+// people notice; artists push to a size instead. At Classic (hook 1) the first feature changes by
+// 50%, the second and third by 28%, each times min(1, |z| / 1.5), the first never under 20% so a
+// plain face still reads; Wild doubles it. HOOK_SCALE turns that share into each feature's own
+// geometry (a longer face also narrows; eyes are never enlarged much on their own).
+const HOOK_RANK = [0.5, 0.28, 0.28];
+const HOOK_SCALE = { faceLength: 0.67, jawWidth: 1, eyeSpacing: 1, eyeSize: 0.6, eyeTilt: 1, browHeight: 1,
+  noseLength: 1, noseWidth: 1, mouthWidth: 1, lipFullness: 1, philtrum: 1, chinLength: 1 };
+// How far each can go before the face stops working (eyes into the nose, a jaw of no width).
+const HOOK_LIMIT = { faceLength: [-0.4, 0.7], jawWidth: [-0.55, 1], eyeSpacing: [-0.5, 0.6], eyeSize: [-0.4, 0.5], eyeTilt: [-1, 1],
+  browHeight: [-0.5, 0.8], noseLength: [-0.45, 1], noseWidth: [-0.5, 0.9], mouthWidth: [-0.4, 0.8], lipFullness: [-0.6, 1],
+  philtrum: [-0.6, 1], chinLength: [-0.5, 1] };
+const EYE_R = [33, 7, 163, 144, 145, 153, 154, 155, 133, 173, 157, 158, 159, 160, 161, 246];
+const EYE_L = [263, 249, 390, 373, 374, 380, 381, 382, 362, 398, 384, 385, 386, 387, 388, 466];
+
 export async function loadFaceSpace(base) {
   const [meta, buf] = await Promise.all([
     fetch(base + 'facespace.json').then((r) => r.json()),
@@ -229,16 +253,21 @@ export class FaceSpace {
   //   weights    - optional per-blendshape multipliers (emphasise the cues of one emotion)
   //   norm       - 'everyone' (balanced average) or 'lookalikes' (40 nearest faces)
   //   focus      - how much harder the most distinctive features are pushed (0 = uniform)
-  caricature(a, { identity = 1, expression = 1, weights = null, norm = 'everyone', focus = 1 } = {}) {
+  //   hook       - the caricaturist's push on the top three features (0 = off, as in the lab)
+  //   reach      - how far past its full range a movement may be pushed (1.3 = 30%)
+  //   cues       - optional extra activation per movement (exprNames order): the textbook cues
+  //                of the emotion people read, added even where the photo barely shows them
+  caricature(a, { identity = 1, expression = 1, weights = null, norm = 'everyone', focus = 1, hook = 0, reach = 1.3, cues = null } = {}) {
     const D3 = N * 3, nE = this.exprIdx.length;
-    // Extra activation per movement, softly capped: no movement goes more than 30% past
+    // Extra activation per movement, softly capped: no movement goes more than `reach` past
     // its full range (and not below -0.3), so a big grin stays a grin, not a grimace.
     const Eamp = new Float64Array(D3);
     for (let k = 0; k < nE; k++) {
-      if (!this.amplifiable[k] || !a.bx[k]) continue;
+      if (!this.amplifiable[k]) continue;
+      const want = (expression - 1) * a.bx[k] * (weights ? weights[k] : 1) + (cues ? cues[k] : 0);
+      if (!want) continue;
       const now = this.b0[this.exprIdx[k]] + a.bx[k];
-      const want = (expression - 1) * a.bx[k] * (weights ? weights[k] : 1);
-      const room = want > 0 ? Math.max(0, 1.3 - now) : Math.max(0, now + 0.3);
+      const room = want > 0 ? Math.max(0, reach - now) : Math.max(0, now + 0.3);
       const extra = room > 1e-6 ? Math.sign(want) * room * (1 - Math.exp(-Math.abs(want) / room)) : 0;
       if (!extra) continue;
       const row = this.B.subarray(k * D3, (k + 1) * D3);
@@ -259,8 +288,79 @@ export class FaceSpace {
         (R[1] * v[0] + R[4] * v[1] + R[7] * v[2]) / s,
       ];
     }
+    if (hook) out.pushed = this.hooks(out, a, hook);
     keepAnatomy(out, a.X);
     return out;
+  }
+
+  // The caricaturist's push (Redman 1984; Richmond 2011). The statistical push above moves a
+  // feature by a share of its difference from the average, which for a 97th-percentile nose is a
+  // few pixels: true, but invisible. Artists pick the one to three features that make the face
+  // theirs and push those by a visible share of the feature itself, in the measured direction.
+  // Moves `out` (image-space points) in place; returns what was pushed and by how much.
+  hooks(out, a, hook) {
+    const feats = hookFeatures(a.feats);
+    const o = out[168], top = out[10], chin = out[152];
+    const h = Math.hypot(chin[0] - top[0], chin[1] - top[1]);
+    const dn = [(chin[0] - top[0]) / h, (chin[1] - top[1]) / h], rt = [dn[1], -dn[0]];
+    // u across the face, v down it, in face heights, from between the eyes.
+    const U = out.map((p) => ((p[0] - o[0]) * rt[0] + (p[1] - o[1]) * rt[1]) / h);
+    const V = out.map((p) => ((p[0] - o[0]) * dn[0] + (p[1] - o[1]) * dn[1]) / h);
+    const du = new Float64Array(N), dv = new Float64Array(N);
+    const avg = (idx, A) => idx.reduce((s, l) => s + A[l], 0) / idx.length;
+    const clamp01 = (x) => Math.min(1, Math.max(0, x));
+    const W = this.regionW;
+    const pushed = feats.map((f, rank) => {
+      const [lo, hi] = HOOK_LIMIT[f.id];
+      const m = Math.min(hi, Math.max(lo, Math.sign(f.z) * Math.max(rank ? 0 : 0.2, HOOK_RANK[rank] * Math.min(1, Math.abs(f.z) / 1.5)) * HOOK_SCALE[f.id] * hook));
+      for (let l = 0; l < N; l++) {
+        switch (f.id) {
+          // A longer nose (or upper lip) pushes the mouth down, and the chin gives back half of it, as
+          // in Richmond's string-and-pulleys: a face that simply got longer below the eyes reads as a
+          // dropped jaw (surprise, fear) rather than as a nose.
+          // The stretch starts below the lower lids: starting between the eyes it opened them, and wide
+          // eyes read as fear.
+          case 'noseLength': case 'philtrum': {
+            const [a0, a1] = f.id === 'noseLength' ? [168, 2] : [2, 0], v0 = Math.max(V[a0], V[145], V[374]);
+            const t = clamp01((V[l] - v0) / (V[a1] - v0)), give = clamp01((V[l] - V[14]) / (V[152] - V[14]));
+            dv[l] += m * (V[a1] - V[a0]) * t * (1 - 0.5 * give); break;
+          }
+          case 'chinLength':     // below the lower lip, stretched or squashed
+            if (V[l] > V[17]) dv[l] += m * (V[l] - V[17]);
+            break;
+          case 'eyeSpacing': {   // each eye, with its brow, slides out or in; the bridge stays put
+            const w = Math.max(W.eyes[l], 0.85 * W.brows[l]) * clamp01((Math.abs(U[l]) - 0.01) / 0.02);
+            du[l] += Math.sign(U[l]) * m * ((U[362] - U[133]) / 2) * w; break;
+          }
+          case 'eyeSize': case 'eyeTilt': {
+            const c = U[l] < 0 ? EYE_R : EYE_L, uc = avg(c, U), vc = avg(c, V), w = W.eyes[l];
+            if (f.id === 'eyeSize') { du[l] += m * w * (U[l] - uc); dv[l] += m * w * (V[l] - vc); }
+            else dv[l] -= m * 0.35 * w * (Math.abs(U[l]) - Math.abs(uc));   // up-turned: outer corners up
+            break;
+          }
+          case 'browHeight':     // higher brows, or lower and heavier ones (never into the eyes)
+            dv[l] -= m * ((V[159] - V[105] + V[386] - V[334]) / 2) * W.brows[l];
+            break;
+          case 'noseWidth':
+            du[l] += m * W.nose[l] * (U[l] - (U[129] + U[358]) / 2); break;
+          case 'mouthWidth':
+            du[l] += m * W.mouth[l] * (U[l] - (U[61] + U[291]) / 2); break;
+          case 'lipFullness':
+            dv[l] += m * W.mouth[l] * (V[l] - (V[13] + V[14]) / 2); break;
+          case 'faceLength':     // longer and narrower, or rounder and wider
+            dv[l] += m * (V[l] - V[6]); du[l] -= 0.5 * m * U[l]; break;
+          case 'jawWidth': {     // the lower face flares out or tapers to the chin
+            const t = clamp01((V[l] - V[2]) / (V[152] - V[2]));
+            du[l] += m * U[l] * t * t * (3 - 2 * t); break;
+          }
+        }
+      }
+      return { id: f.id, word: f.pct >= 0.5 ? f.high : f.low, amount: m };
+    });
+    for (let l = 0; l < N; l++) {
+      out[l] = [out[l][0] + (du[l] * rt[0] + dv[l] * dn[0]) * h, out[l][1] + (du[l] * rt[1] + dv[l] * dn[1]) * h];
+    }
+    return pushed;
   }
 }
 
