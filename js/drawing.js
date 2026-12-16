@@ -125,14 +125,14 @@ export function prepareDrawing(photo, mask, pts) {
     }
   }
   for (let pass = 0; pass < 2; pass++) cls = majority(cls, w, h);
-  // The skin's own colour where the light falls (the 88th percentile of the face's skin lightness, at
-  // most 15 above its median, so a shine cannot set it): an artist paints a skin's colour and lays the
+  // The skin's own colour where the light falls (the 92nd percentile of the face's skin lightness, at
+  // most 20 above its median, so a shine cannot set it): an artist paints a skin's colour and lays the
   // shadows over it. The median, half of it in shade, drew every test face darker than its photo.
   const lit = [];
   for (let i = 0; i < n; i++) if (face[i] && cls[i] === 1 && !feat[i]) lit.push(Lc[i]);
   lit.sort((a, b) => a - b);
   const skinLit = lit.length > 50
-    ? [Math.max(skin[0], Math.min(lit[lit.length >> 1] + 15, lit[Math.floor(lit.length * 0.88)])), skin[1], skin[2]] : skin;
+    ? [Math.max(skin[0], Math.min(lit[lit.length >> 1] + 20, lit[Math.floor(lit.length * 0.92)])), skin[1], skin[2]] : skin;
 
   const reg = new Uint8Array(n * 4);
   for (let i = 0; i < n; i++) { const v = cls[i]; reg[i * 4] = v === 1 ? 255 : 0; reg[i * 4 + 1] = v === 2 ? 255 : 0; reg[i * 4 + 2] = v === 3 ? 255 : 0; reg[i * 4 + 3] = 255; }
