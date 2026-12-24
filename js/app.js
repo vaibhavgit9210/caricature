@@ -6,7 +6,8 @@ import {
 } from './emotion.js';
 import { buildWarp } from './warp.js';
 import { LIN, unlin, lab, rgbFromLab, hex } from './color.js';
-import { prepareDrawing, drawFace, drawHair, irises } from './drawing.js';
+import { study } from './study.js';
+import { drawCaricature, irises } from './drawing.js';
 import { Renderer } from './render.js';
 
 const ROOT = new URL('../', import.meta.url);
@@ -57,7 +58,7 @@ const $ = (s) => document.querySelector(s);
 const el = {
   app: $('#app'), stage: $('#stage'), video: $('#video'), out: $('#out'), file: $('#file'),
   steps: $('#steps'), busyNote: $('#busyNote'), errMsg: $('#errMsg'), live: $('#live'), guide: $('#guide'),
-  camDock: $('#camDock'), resDock: $('#resDock'), resHint: $('#resHint'), tune: $('#tune'), insights: $('#insights'),
+  camDock: $('#camDock'), far: $('#far'), chip: $('#photoChip'), resDock: $('#resDock'), resHint: $('#resHint'), tune: $('#tune'), insights: $('#insights'),
   devsel: $('#devsel'), flip: $('#flip'), share: $('#share'), samples: $('#samples'),
   paint: $('#paint'), paintRow: $('#paintRow'), paintMsg: $('#paintMsg'), showSeg: $('#showSeg'), paintStep: $('#paintStep'),
 };
@@ -84,14 +85,13 @@ function ensureVision() {
       });
       let landmarker;
       try { landmarker = await make('GPU'); } catch { landmarker = await make('CPU'); }
-      const [segmenter, fs] = await Promise.all([
-        ImageSegmenter.createFromOptions(fileset, {
-          baseOptions: { modelAssetPath: at('models/selfie_segmenter.tflite'), delegate: 'CPU' },
-          runningMode: 'IMAGE', outputConfidenceMasks: true, outputCategoryMask: false,
-        }),
-        loadFaceSpace(at('data/')),
-      ]);
-      return { landmarker, segmenter, fs, mode: 'IMAGE' };
+      const masks = (file) => ImageSegmenter.createFromOptions(fileset, {
+        baseOptions: { modelAssetPath: at(`models/${file}`), delegate: 'CPU' },
+        runningMode: 'IMAGE', outputConfidenceMasks: true, outputCategoryMask: false,
+      });
+      const [segmenter, hair, fs] = await Promise.all([
+        masks('selfie_segmenter.tflite'), masks('hair_segmenter.tflite'), loadFaceSpace(at('data/'))]);
+      return { landmarker, segmenter, hair, fs, mode: 'IMAGE' };
     })().catch((e) => { vision = null; throw e; });
   }
   return vision;
@@ -121,6 +121,7 @@ function setView(view) {
   const result = view === 'result';
   el.resDock.classList.toggle('show', result);
   el.paintRow.classList.toggle('show', result);
+  el.far.classList.toggle('show', result);
   el.resHint.hidden = !result;
   el.tune.classList.toggle('show', result);
   el.insights.classList.toggle('show', result);
@@ -262,17 +263,9 @@ async function process(photo) {
     const blend = Object.fromEntries(res.faceBlendshapes[0].categories.map((c) => [c.categoryName, c.score]));
     await tick();
     step(1);
-    const seg = v.segmenter.segment(photo);
-    const cm = seg.confidenceMasks[0];
-    const mf = cm.getAsFloat32Array(), mw = cm.width, mh = cm.height;
-    const mask = new Uint8Array(W * H);
-    for (let y = 0; y < H; y++) {
-      const sy = Math.min(mh - 1, Math.floor((y * mh) / H));
-      for (let x = 0; x < W; x++) mask[y * W + x] = Math.round(255 * mf[sy * mw + Math.min(mw - 1, Math.floor((x * mw) / W))]);
-    }
-    seg.close();
+    const mask = maskOf(v.segmenter, photo), hair = maskOf(v.hair, photo);
     const a = v.fs.analyze(pts, blend);
-    const draw = prepareDrawing(photo, mask, pts);
+    const draw = study(photo, mask, hair, pts);
     await tick();
     step(2);
     const aus = actionUnits(blend, v.fs.meta.bsQuantiles);
@@ -291,14 +284,14 @@ async function process(photo) {
     }
     step(4);
     await tick();
-    Object.assign(state, { photo, mask, pts, blend, a, aus, rule, cnn, probs: fuse(cnn?.probs, rule), cari: null, notes: null, fs: v.fs,
+    Object.assign(state, { photo, mask, hair, pts, blend, a, aus, rule, cnn, probs: fuse(cnn?.probs, rule), cari: null, notes: null, fs: v.fs,
       draw, paint: null, show: 'warp' });
     showPaintMsg(PAINT_NOTE);
     state.top = EMOTIONS[argmax(state.probs)];
     getRenderer().setSource(photo, mask);
-    getRenderer().setRegions(draw.reg, draw.shade);
     setView('result');
     syncControls();
+    photoChip();
     redraw();
     renderInsights();
     measure();
@@ -307,6 +300,19 @@ async function process(photo) {
     console.error(e);
     fail(`Something went wrong: ${e.message || e}. Try another photo.`);
   }
+}
+
+// A segmenter's last class (person, or hair) as 0..255 at the photo's size.
+function maskOf(segmenter, photo) {
+  const W = photo.width, H = photo.height, seg = segmenter.segment(photo);
+  const cm = seg.confidenceMasks[seg.confidenceMasks.length - 1], f = cm.getAsFloat32Array(), mw = cm.width, mh = cm.height;
+  const mask = new Uint8Array(W * H);
+  for (let y = 0; y < H; y++) {
+    const sy = Math.min(mh - 1, Math.floor((y * mh) / H));
+    for (let x = 0; x < W; x++) mask[y * W + x] = Math.round(255 * f[sy * mw + Math.min(mw - 1, Math.floor((x * mw) / W))]);
+  }
+  seg.close();
+  return mask;
 }
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
@@ -356,54 +362,68 @@ function redraw() {
   const s = state.settings;
   state.mesh = meshFor(s);
   if (state.show === 'paint' && state.paint?.img) composePainting();
-  else compose(render(state.mesh, s.style), state.mesh);
+  else compose(state.mesh);
   if (!state.paint) renderPaint();   // the pushes change with the sliders
 }
 
-// The base image for a mesh in a style, on the renderer's canvas.
-function render(mesh, style) {
+// A mesh in a style, onto g: the drawing (style 5), or the warped photo.
+function paintMesh(g, mesh, style) {
+  if (style === 5) {
+    drawCaricature(g, { study: state.draw, mesh, irises: irises(state.pts, mesh), aus: state.aus, push: pushedEmotion(), tint: backdrop(), paper: '#f5efe4', bold: boldness(), hooks: state.pushed });
+    return;
+  }
   const r = getRenderer();
-  if (style === 5) r.drawDrawing(mesh, drawingLook(mesh));
-  else r.draw(mesh, style, PAPER);
-  return r.canvas;
+  r.draw(mesh, style, PAPER);
+  g.drawImage(r.canvas, 0, 0, OUT_W, OUT_H);
 }
 
-// The drawing's colours and light; the wash behind the head takes the colour of the reading.
-function drawingLook(mesh) {
-  const L = state.draw.look, P = mesh.outAfter, m = mixedInfo();
-  const col = (e) => hexRgb(e === 'Neutral' ? '#9fb3c8' : EMOTION_INFO[e].color);
-  const tint = m.mixed ? col(m.first).map((v, i) => (v + col(m.second)[i]) / 2) : col(state.top);
-  const c = [(P[10][0] + P[152][0]) / 2, (P[10][1] + P[152][1]) / 2];
-  const fh = Math.hypot(P[152][0] - P[10][0], P[152][1] - P[10][1]), fw = Math.hypot(P[454][0] - P[234][0], P[454][1] - P[234][1]);
-  const lx = 0.55 * (L.light || 0.4);
-  return {
-    paper: PAPER, ink: L.ink, splash: tint.map((v) => 0.45 + 0.55 * v), skin: L.skin, hair: L.hair, cloth: L.cloth,
-    line: fw * 0.016, light: [lx, Math.sqrt(1 - lx * lx)],
-    head: [c[0], OUT_H - (c[1] - fh * 0.12), fh * 1.02], crown: [P[10][0], OUT_H - (P[10][1] - fh * 0.12)],
-  };
+// The photo in the corner of the picture, framed on the face, so the likeness can be judged at once.
+function photoChip() {
+  const c = el.chip.firstElementChild, g = c.getContext('2d'), [cx, cy] = state.pts[1], h = Math.hypot(state.pts[10][0] - state.pts[152][0], state.pts[10][1] - state.pts[152][1]) * 1.9, w = h * 0.8;
+  g.fillStyle = '#e9e0d0'; g.fillRect(0, 0, c.width, c.height);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(state.photo, cx - w / 2, cy - h * 0.55, w, h, 0, 0, c.width, c.height);
+}
+
+// How far the drawing itself goes (eyes, nose, mouth, neck): 1 at Classic, 2 at Wild.
+const boldness = () => Math.min(2.2, Math.max(0.4, (state.settings.identity - 1) / 0.6));
+
+// The patch of colour behind the head: the colour of the reading, or of both in a mixed one.
+function backdrop() {
+  const m = mixedInfo(), col = (e) => hexRgb(e === 'Neutral' ? '#7fa6c9' : EMOTION_INFO[e].color);
+  const c = m.mixed ? col(m.first).map((v, i) => (v + col(m.second)[i]) / 2) : col(state.top);
+  return hex(c.map((v) => 255 * (0.3 + 0.7 * v)));
+}
+
+// The painter works at 768 x 960; enlarged to the picture's size it looks soft, so its edges are
+// brought back: each pixel moves away from the mean of its neighbours (an unsharp mask on lightness).
+function crisp(im, w, h, amount = 0.9, r = 2) {
+  const c = Object.assign(document.createElement('canvas'), { width: w, height: h }), g = c.getContext('2d', { willReadFrequently: true });
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(im, 0, 0, w, h);
+  const px = g.getImageData(0, 0, w, h), d = px.data, n = w * h, y = new Float32Array(n), t = new Float32Array(n), k = 2 * r + 1;
+  for (let i = 0; i < n; i++) y[i] = 0.299 * d[i * 4] + 0.587 * d[i * 4 + 1] + 0.114 * d[i * 4 + 2];
+  const lim = (v, m) => (v < 0 ? 0 : v > m ? m : v);
+  for (let j = 0; j < h; j++) { let s = 0; for (let i = -r; i <= r; i++) s += y[j * w + lim(i, w - 1)]; for (let i = 0; i < w; i++) { t[j * w + i] = s / k; s += y[j * w + lim(i + r + 1, w - 1)] - y[j * w + lim(i - r, w - 1)]; } }
+  for (let i = 0; i < w; i++) { let s = 0; for (let j = -r; j <= r; j++) s += t[lim(j, h - 1) * w + i]; for (let j = 0; j < h; j++) { const p = j * w + i, v = Math.max(-22, Math.min(22, (y[p] - s / k) * amount)); d[p * 4] += v; d[p * 4 + 1] += v; d[p * 4 + 2] += v; s += t[lim(j + r + 1, h - 1) * w + i] - t[lim(j - r, h - 1) * w + i]; } }
+  g.putImageData(px, 0, 0);
+  return c;
 }
 
 function composePainting() {
   const g = el.out.getContext('2d'), im = state.paint.img;
   const k = Math.max(OUT_W / im.width, OUT_H / im.height), w = im.width * k, h = im.height * k;
   g.fillStyle = '#f5efe4'; g.fillRect(0, 0, OUT_W, OUT_H);
-  g.drawImage(im, (OUT_W - w) / 2, (OUT_H - h) / 2, w, h);
+  g.imageSmoothingQuality = 'high';
+  g.drawImage(state.paint.crisp ??= crisp(im, Math.round(w), Math.round(h)), (OUT_W - w) / 2, (OUT_H - h) / 2);
   drawCaption(g, false);
 }
 
-function compose(src, mesh, { before = false } = {}) {
+function compose(mesh, { before = false } = {}) {
   const g = el.out.getContext('2d');
-  g.drawImage(src, 0, 0, OUT_W, OUT_H);
-  if (state.settings.style === 5) inkLayer(g, mesh, before);
+  paintMesh(g, mesh, before ? 3 : state.settings.style);
   if (state.pushes && !before) drawPushes(g, mesh);
   drawCaption(g, before);
-}
-
-// The drawing's ink over its base (render(mesh, 5) just drawn): hair strokes, then the face.
-function inkLayer(g, mesh, before) {
-  const P = mesh.outAfter, fh = Math.hypot(P[152][0] - P[10][0], P[152][1] - P[10][1]);
-  drawHair(g, getRenderer().readRegions(), [P[10][0], P[10][1] - fh * 0.12], state.draw, fh);
-  drawFace(g, P, irises(state.pts, mesh), state.draw, state.aus, before ? null : pushedEmotion());
 }
 
 function drawPushes(g, mesh) {
@@ -427,7 +447,7 @@ function drawPushes(g, mesh) {
 }
 
 function drawCaption(g, before) {
-  const title = before ? 'Before: your photo, framed' : (state.notes?.title || TITLES[mixedInfo().mixed ? 'Mixed' : state.top]);
+  const title = before ? 'The photo' : (state.notes?.title || TITLES[mixedInfo().mixed ? 'Mixed' : state.top]);
   const font = getComputedStyle(document.documentElement).getPropertyValue('--hand');
   g.save();
   g.font = `700 60px ${font}`;
@@ -439,10 +459,14 @@ function drawCaption(g, before) {
   g.fill(); g.stroke();
   g.fillStyle = before ? '#6d6457' : '#1f1b16';
   g.fillText(title, x, y, OUT_W - 140);
+  if (before) { g.restore(); return; }
+  // The address, in the clear paper at the top: at the bottom it ran over the clothes.
   g.font = '600 22px -apple-system, system-ui, sans-serif';
-  g.fillStyle = 'rgba(31,27,22,.6)';
   g.textAlign = 'right';
-  g.fillText('caricature · vaibhavkumar.is-a.dev', OUT_W - 36, OUT_H - 28);
+  g.lineWidth = 5; g.lineJoin = 'round'; g.strokeStyle = 'rgba(245,239,228,.85)';
+  g.strokeText('vaibhavkumar.is-a.dev/caricature', OUT_W - 36, 46);
+  g.fillStyle = 'rgba(31,27,22,.6)';
+  g.fillText('vaibhavkumar.is-a.dev/caricature', OUT_W - 36, 46);
   g.restore();
 }
 
@@ -459,13 +483,8 @@ function measure() {
   measureTimer = setTimeout(async () => {
     if (!state.cnn || !state.mesh) return;
     const drawn = state.settings.style === 5;
-    let src = render(state.mesh, drawn ? 5 : 3);
-    if (drawn) {
-      const c = Object.assign(document.createElement('canvas'), { width: OUT_W, height: OUT_H }), g = c.getContext('2d');
-      g.drawImage(src, 0, 0);
-      inkLayer(g, state.mesh, false);
-      src = c;
-    }
+    const src = Object.assign(document.createElement('canvas'), { width: OUT_W, height: OUT_H });
+    paintMesh(src.getContext('2d'), state.mesh, drawn ? 5 : 3);
     try {
       const res = await classify(cropFace(src, state.mesh.outAfter));
       state.cari = { ...res, drawn };
@@ -614,7 +633,7 @@ async function paintIt() {
     await adoptPainting(img, j.brief);
   } catch (e) {
     console.warn('paint', e);
-    showPaintMsg(e.status === 429 ? "Today's paintings are used up (8 per person, 70 for the whole site). The warp and the readings still work; try again tomorrow."
+    showPaintMsg(e.status === 429 ? "Today's paintings are used up (8 per person, 70 for the whole site). The drawing and the readings still work; try again tomorrow."
       : e.status === 422 ? 'The painter declined this photo. Try another one.'
         : 'The painter could not be reached. Try again in a minute.', true);
   } finally {
@@ -744,7 +763,7 @@ function renderPaint() {
       <ul class="brief">${feats.map((f) => `<li>The <b>${f.pct >= 0.5 ? f.high : f.low}</b> (more so than ${sidePct(f, f)}% of faces): ${how(f)}</li>`).join('')
         || '<li>No single feature stands out reliably, so the head size and the expression carry it</li>'}
         <li>${expr}</li></ul>
-      <p class="note">Tap <b>Paint it</b> and an AI painter gets the same choices, the warped photo and your photo for the likeness. The preset sets how far everything goes: <b>Lab</b> uses the strengths of the lab studies, <b>Classic</b> a caricaturist's, <b>Wild</b> about twice that (the likeness may drift).</p>`;
+      <p class="note">Tap <b>Paint it</b> and an AI painter gets the same choices, the warped photo and your photo for the likeness. <b>Classic</b> goes as far as a caricaturist usually would, <b>Wild</b> about twice that (the likeness may drift).</p>`;
     return;
   }
   const b = p.brief || { features: [], expression: '' };
@@ -762,7 +781,7 @@ function renderPaint() {
       ? `That is a caricature by the textbook definition: the painting sits ${lk.further.toFixed(1)}× as far from the average face as your photo, in your own direction. Its face shape points your way more closely than ${others} do.`
       : lk.rank >= 0.9
         ? `The painting kept your direction in face space (closer to it than ${others}) but is not further from the average than your photo, so it is more portrait than caricature.`
-        : `The painting drifted from your face shape: it points your way more closely than only ${others}. The Lab or Classic preset keeps more of the likeness.`;
+        : `The painting drifted from your face shape: it points your way more closely than only ${others}. Classic keeps more of the likeness.`;
     measured = `
       <h3 class="mini">What the painting did, measured</h3>
       ${rows ? `<div class="delta">${rows}</div>` : ''}
@@ -1018,19 +1037,21 @@ function wire() {
   el.paint.onclick = paintIt;
   el.showSeg.querySelectorAll('[data-show]').forEach((b) => b.onclick = () => { state.show = b.dataset.show; syncPaintUI(); redraw(); });
 
-  const cmp = $('#compare');
-  const down = (e) => {
-    e.preventDefault();
-    if (!state.a) return;
-    state.comparing = true; cmp.setAttribute('aria-pressed', 'true');
-    const mesh = meshFor(state.settings, true);
-    compose(render(mesh, state.settings.style), mesh, { before: true });
-  };
-  const up = () => { if (!state.comparing) return; state.comparing = false; cmp.setAttribute('aria-pressed', 'false'); redraw(); };
-  cmp.addEventListener('pointerdown', down);
-  ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => cmp.addEventListener(ev, up));
-  cmp.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') down(e); });
-  cmp.addEventListener('keyup', up);
+  // Hold either one to see the photo, framed like the picture.
+  for (const b of [$('#compare'), el.chip]) {
+    const down = (e) => {
+      e.preventDefault();
+      if (!state.a || state.comparing) return;
+      state.comparing = true; b.setAttribute('aria-pressed', 'true');
+      compose(meshFor(state.settings, true), { before: true });
+    };
+    const up = () => { if (!state.comparing) return; state.comparing = false; b.setAttribute('aria-pressed', 'false'); redraw(); };
+    b.addEventListener('pointerdown', down);
+    ['pointerup', 'pointerleave', 'pointercancel', 'blur'].forEach((ev) => b.addEventListener(ev, up));
+    b.addEventListener('keydown', (e) => { if (e.key === ' ' || e.key === 'Enter') down(e); });
+    b.addEventListener('keyup', up);
+    b.addEventListener('contextmenu', (e) => e.preventDefault());
+  }
 
   $('#pushes').onclick = (e) => { state.pushes = !state.pushes; e.currentTarget.setAttribute('aria-pressed', state.pushes); if (state.pushes) showWarp(); redraw(); };
   $('#save').onclick = () => el.out.toBlob((b) => {
@@ -1076,6 +1097,12 @@ function round(v) { return Math.round(v * 1000) / 1000; }
 function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
 function esc(s) { return String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c])); }
 function hexRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; }
+
+// Beside the readings the picture's column sticks to the window: by its top, or by its bottom when taller.
+const column = el.stage.parentElement;
+const stick = () => column.style.setProperty('--stick', `${Math.min(12, innerHeight - column.offsetHeight - 16)}px`);
+new ResizeObserver(stick).observe(column);
+addEventListener('resize', stick);
 
 wire();
 syncControls();

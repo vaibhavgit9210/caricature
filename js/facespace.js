@@ -43,7 +43,7 @@ export function hookFeatures(feats) {
 // plain face still reads; Wild doubles it. HOOK_SCALE turns that share into each feature's own
 // geometry (a longer face also narrows; eyes are never enlarged much on their own).
 const HOOK_RANK = [0.5, 0.28, 0.28];
-const HOOK_SCALE = { faceLength: 0.67, jawWidth: 1, eyeSpacing: 1, eyeSize: 0.6, eyeTilt: 1, browHeight: 1,
+const HOOK_SCALE = { faceLength: 0.67, jawWidth: 0.5, eyeSpacing: 1, eyeSize: 0.6, eyeTilt: 1, browHeight: 1,
   noseLength: 1, noseWidth: 1, mouthWidth: 1, lipFullness: 1, philtrum: 1, chinLength: 1 };
 // How far each can go before the face stops working (eyes into the nose, a jaw of no width).
 const HOOK_LIMIT = { faceLength: [-0.4, 0.7], jawWidth: [-0.55, 1], eyeSpacing: [-0.5, 0.6], eyeSize: [-0.4, 0.5], eyeTilt: [-1, 1],
@@ -350,9 +350,9 @@ export class FaceSpace {
             dv[l] += m * W.mouth[l] * (V[l] - (V[13] + V[14]) / 2); break;
           case 'faceLength':     // longer and narrower, or rounder and wider
             dv[l] += m * (V[l] - V[6]); du[l] -= 0.5 * m * U[l]; break;
-          case 'jawWidth': {     // the lower face flares out or tapers to the chin
-            const t = clamp01((V[l] - V[2]) / (V[152] - V[2]));
-            du[l] += m * U[l] * t * t * (3 - 2 * t); break;
+          case 'jawWidth': {     // the jaw flares out or draws in; the chin follows less, or the face ends in a point
+            const t = clamp01((V[l] - V[2]) / (V[152] - V[2])), c = clamp01((t - 0.45) / 0.45);
+            du[l] += m * U[l] * t * t * (3 - 2 * t) * (1 - 0.45 * c * c * (3 - 2 * c)); break;
           }
         }
       }

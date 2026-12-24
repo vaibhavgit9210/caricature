@@ -1,5 +1,5 @@
 import puppeteer from 'puppeteer-core';
-const b = await puppeteer.launch({ executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
+const b = await puppeteer.launch({ executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', headless: 'new', args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
 const p = await b.newPage();
 await p.setViewport({ width: 1280, height: 800, deviceScaleFactor: 1 });
 await p.goto('https://vaibhavkumar.is-a.dev/caricature/?demo=samples/laugh.jpg&style=1');

@@ -6,13 +6,13 @@
 2. splits your face shape from your expression;
 3. measures what is distinctive about you against **38,327 real faces**;
 4. pushes your three most distinctive features the way a caricaturist would (by a share of the feature itself, not of its tiny statistical difference), makes the expression people read unmistakable, and gives you a big head on a small body;
-5. **draws** that caricature: ink lines placed from the landmarks, flat colour and the photo's light simplified into a few tones. No pixel of the photo is copied;
+5. **draws** that caricature from scratch: skull, jaw, ears, eyes, nose, mouth and clothes built as shapes from the landmarks, inked and shaded, and hair painted lock by lock. No pixel of the photo is copied;
 6. when you tap **Paint it**, has the same caricature painted (FLUX.2 [klein] on Cloudflare Workers AI), from a brief built only from the measurements;
 7. explains what your face is signalling, and measures the caricature and the painting the same way: how they read, and whether they are a caricature *of you*.
 
 Live: **https://vaibhavkumar.is-a.dev/caricature/** · Everything is measured in the browser. The photo leaves it only when you tap Paint it: a 512-pixel copy goes to Workers AI (zero data retention) and nothing is stored.
 
-![Three caricature drawings with the photos they came from](og.jpg)
+![Caricature drawings with the photos they came from](og.jpg)
 
 ## How it works
 
@@ -29,10 +29,9 @@ photo ─► MediaPipe Face Landmarker ─► 478 landmarks + 52 blendshapes
       │                                  │
       │   + caricaturist's push: top 3 features by 28-50% of the feature (Classic), textbook cues of the read emotion
       │                                  │
-      └─► selfie segmenter ─► skin / hair / clothes regions + simplified light (photo space)
+      └─► person + hair segmenters ─► study: colours, hair outline and flow, creases, ears, beard, glasses, light
                                          │
-                    TPS warp (+ bigger head, smaller body) ─► the drawing: regions filled and outlined (WebGL),
-                                         │                    hair strokes, eyes, brows, nose, mouth, jaw in ink (2D)
+                    TPS warp (+ bigger head, smaller body) ─► the drawing: every shape constructed on a 2D canvas
                                          │
            HSEmotion CNN (AffectNet) ◄───┼─► "how people would read it", photo vs the caricature (as a warped photo)
            FACS Action Units (from blendshapes) ─► the evidence, in muscles
@@ -68,12 +67,13 @@ Two things went wrong on the way and are guarded against: stretching the nose fr
 
 ### The drawing
 
-A warped photo looks like a filtered photo however good the measurements behind it. The default look is therefore drawn (`js/drawing.js`, `js/render.js`):
+A warped photo looks like a filtered photo however good the measurements behind it, and so did tracing it: the first drawing filled the photo's own colour regions and inked their edges, which gave ragged outlines and flat faces. Since 24 Dec 2026 the face is *constructed*, the way an artist builds one up:
 
-- **From the photo, once:** the colours of skin, hair, clothes, lips and irises, measured in the photo (the skin's base is its own lit colour, the 92nd percentile of the face's skin lightness, capped at 20 above its median, because a flat field of the median colour drew every face darker than its photo); which pixels of the person are skin, hair or clothes (nearest colour, with sense about where each can be: the face below the brows and the ears are skin, clothes never above the chin); the light, blurred within each region and relative to its own typical lightness.
-- **Through the warp:** those regions and that light go through the same thin-plate spline as the photo, then get filled in two or three airbrushed tones and outlined in ink, heavier on the side away from the light. Inside the figure only clothes get a line; artists never outline a hairline.
-- **In ink, from the landmarks:** brows as solid shapes; eyes with the iris tucked under the upper lid (white above the iris reads as alarm); the nose as one line down the side away from the light that turns under the tip, so its length reads; lips, teeth when the photo shows them; the jaw heaviest under the chin; hair strokes fanning from the crown. (Stubble was tried and dropped: on side-lit photos the shadow under the jaw passed for stubble, on women too.) Expression lines follow the Action Units and the pushed emotion (no lines round the mouth: they age a face).
-- A watercolour wash in the colour of the reading sits behind the head.
+- **Study the photo once** (`js/study.js`): the colours of skin, hair, clothes, lips, irises (corrected for a dark photo by the whites of the eyes); the outline of the hair (MediaPipe's hair segmenter) and which way it falls, followed as locks; which creases the face has; the ears, a beard, glasses, the neckline, bared teeth; where the light comes from.
+- **Build every shape** (`js/drawing.js`) from the exaggerated landmarks and those notes: a skull and jaw in one clean curve, ears, neck, shoulders and collar, eyes with lids, lashes, iris and glint, a nose modelled by its wings, tip and shadow side, lips, teeth and tongue, brows hair by hair. Skin gets soft light and shade, a blush and visible brush marks; the ink swells and thins.
+- **Hair** is painted in three layers of locks, dark to light, along the way it grows in the photo, with strays past the outline. If the photo cuts the head off, the hair is domed over; hair that falls past the chin is redrawn as clean, tapering falls, whole behind a tucked ear.
+- **Expression** is drawn, not only moved: the pushed emotion and the Action Units decide the frown, crow's feet, forehead lines, folds and how far the mouth opens. *Wild* goes on to remodel the whole head: a laugh swells the jaw and mouth, anger the brow, sadness the eyes, and what was measured as yours (a tapered jaw, a long face) is taken much further; the head tips and the neck and shoulders shrink under it.
+- A brushed disc in the colour of the reading sits behind the head.
 
 ### The painter
 
@@ -120,6 +120,8 @@ A small fine-tuned LLM would need paid hosting and would read faces worse. The L
 | Paintings of 5 test faces (Classic, gouache) | face-shape direction closer to the photo's than 95–100% of 4,000 other faces; 1.2–1.9× as far from the average for 4 of 5 (surprise 1.0×). Laughter, anger and sadness read as strongly as the photo or more (happy 99 → 98%, angry 87 → 93%, sad 86 → 99%). Surprise reads as fear (60–73%), and a smirk as mixed |
 | Skin colour, painter vs photo | raw: 24–36 L* lighter on every face. Judged against the eye whites: 11–22 L* too light on three faces, 8 too dark on a fair face in a dim room. All corrected |
 
+Set `CHROME=/path/to/chrome` if Chrome is not in the usual place on a Mac.
+
 ```bash
 node tools/test/test_facespace.mjs          # JS vs numpy (needs tools/.cache/ref_analysis.json)
 node tools/test/test_worker.mjs             # worker logic with a fake AI + KV, /notes and /paint
@@ -145,7 +147,7 @@ python -I fit_facespace.py .cache/fairface_landmarks.npz ../data .cache/diag
 - **The expression model is linear.** It can't fully remove extreme expressions, so features those expressions move are left out of the "what makes you yours" list.
 - **One photo only.** The neutral face is estimated statistically; Calder's method used a real neutral photo of the same person.
 - **Licensing of the network.** The network's weights were trained on AffectNet, which is research-only. Fine for this non-commercial demo, but clear it before any commercial use.
-- **The drawing's regions come from colour.** Skin in deep shadow can pass for hair, a background close to the hair's colour can join it, and a photo that cuts off the top of the head gives a flat-topped drawing. A hair segmentation model (MediaPipe's is 0.8 MB) would fix most of it.
+- **The drawing simplifies.** Hats, headscarves and earrings are not drawn, hands in front of the face are ignored, and glasses are drawn as one plain frame when the photo clearly shows them.
 - **A long face reads sad.** Pushing a long nose or chin makes the face longer, and the expression network reads long faces with a faint smile as sad, even when the drawing smiles. The reading card shows it when it happens.
 - **The painter is a small model.** It can change how an expression reads: exaggerated surprise reads as fear, and a smirk comes out mixed or smiling. It can also age a face, and at Wild the likeness can drift. Every painting is a new random take, and the page measures each one rather than trusting it.
 - **Free tier.** About 70 paintings a day for the whole site, then the page says so until midnight UTC. Workers Paid ($5 a month) lifts that at roughly $0.0013 a painting.
@@ -154,7 +156,7 @@ python -I fit_facespace.py .cache/fairface_landmarks.npz ../data .cache/diag
 
 - FairFace: Kärkkäinen & Joo, WACV 2021 (CC BY 4.0).
 - HSEmotion / EmotiEffLib: A. Savchenko (Apache-2.0).
-- MediaPipe: Google (Apache-2.0).
+- MediaPipe (face landmarks, selfie and hair segmenters): Google (Apache-2.0). The library reports its own usage counts and timings to Google, without any image.
 - ONNX Runtime Web: Microsoft (MIT).
 - Painter: FLUX.2 [klein] 4B by Black Forest Labs, on Cloudflare Workers AI.
 - Sample faces generated with Magnific; they are not real people.

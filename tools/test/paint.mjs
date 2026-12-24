@@ -29,7 +29,7 @@ const port = server.address().port;
 const names = process.argv.slice(3).length ? process.argv.slice(3)
   : readdirSync(IMG).filter((f) => /\.(jpe?g|png)$/i.test(f));
 const browser = await puppeteer.launch({
-  executablePath: '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  executablePath: process.env.CHROME || '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
   headless: 'new',
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--window-size=1280,900'],
 });

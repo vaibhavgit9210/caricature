@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>Caricature — a face reader that draws</title>
-<meta name="description" content="Take a photo and get a real caricature: it measures what makes your face yours, pushes it the way a caricaturist would, makes the expression unmistakable and draws it. One more tap has it painted.">
+<meta name="description" content="Take a photo and get a real caricature: it finds what makes your face yours, pushes it the way a caricaturist would and draws you from scratch. One more tap has it painted.">
 <meta name="theme-color" content="#f5efe4">
 <meta property="og:title" content="Caricature — a face reader that draws">
 <meta property="og:description" content="Exaggerates what is distinctive about your face (measured against 38,000 faces) and amplifies your expression, then explains what your face is signalling.">
@@ -39,7 +39,9 @@ button{font:inherit;color:inherit}
 /* layout */
 .app{display:grid;grid-template-columns:minmax(0,1fr);gap:22px;padding:10px 0 30px}
 @media(min-width:980px){.app.has-result{grid-template-columns:minmax(0,520px) minmax(0,1fr);align-items:start}
-  .app.has-result .stagecol{position:sticky;top:12px}}
+  /* Taller than the window, it sticks by its bottom edge (--stick, set in app.js), so the buttons stay in reach. */
+  .app.has-result .stagecol{position:sticky;top:var(--stick,12px)}
+  .app.has-result .stage{width:min(100%,max(340px,calc((100vh - 290px)*.8)));margin:0 auto}}
 .stagecol{min-width:0;max-width:560px;width:100%;margin:0 auto}
 
 /* stage */
@@ -49,17 +51,24 @@ button{font:inherit;color:inherit}
 .stage.camera>video{display:block}
 .stage.mirror>video{transform:scaleX(-1)}
 .stage.result>canvas#out{display:block}
+.photochip{display:none;position:absolute;left:14px;top:14px;width:17%;max-width:92px;aspect-ratio:4/5;padding:0;border:3px solid #fff;border-radius:10px;
+  overflow:hidden;background:#ccc;cursor:pointer;box-shadow:0 4px 14px rgba(40,25,10,.28);touch-action:none;-webkit-touch-callout:none;-webkit-user-select:none;user-select:none}
+.photochip canvas{display:block;width:100%;height:100%}
+.stage.result .photochip{display:block}
+.photochip:focus-visible{outline:3px solid #2e86ab;outline-offset:2px}
 .layer{position:absolute;inset:0;display:none}
 .stage.intro .intro,.stage.busy .busy,.stage.error .err{display:flex}
 .stage.camera .guide{display:block}
 
 /* The intro card sizes itself (text can be taller than a 4:5 box on phones). */
-.stage.intro{aspect-ratio:auto}
+.stage.intro{aspect-ratio:auto;padding:0}
 .stage.intro .intro{position:relative}
 .intro{flex-direction:column;justify-content:flex-end;padding:22px 26px 26px;gap:16px;
   background:radial-gradient(120% 80% at 70% 10%,#fbe3c4 0%,rgba(251,227,196,0) 60%),linear-gradient(#efe5d5,#e6dac6)}
-.intro .art{display:grid;place-items:center}
-.intro .art svg{width:min(62%,300px);max-height:34vh;height:auto}
+.intro .art{position:relative;margin:-22px -26px 0}
+.intro .art .drawn{display:block;width:100%;height:min(46vh,430px);object-fit:contain;object-position:50% 100%;background:#f5efe4}
+.intro .art .from{position:absolute;right:18px;bottom:-14px;width:25%;max-width:120px;height:auto;border:5px solid #fff;border-radius:6px;
+  transform:rotate(5deg);box-shadow:0 8px 22px rgba(40,25,10,.32)}
 .intro h1{font:700 clamp(1.7rem,6vw,2.35rem)/1.05 var(--serif);margin:0;letter-spacing:-.4px;position:relative}
 .intro p{margin:0;color:var(--muted);font-size:.98rem;position:relative}
 .actions{display:flex;flex-wrap:wrap;gap:10px;position:relative}
@@ -67,6 +76,8 @@ button{font:inherit;color:inherit}
   background:var(--ink);color:#fff;box-shadow:0 6px 18px rgba(31,27,22,.25);text-decoration:none}
 .btn.alt{background:rgba(255,255,255,.75);color:var(--ink);box-shadow:inset 0 0 0 .5px rgba(31,27,22,.25),0 4px 12px rgba(31,27,22,.08)}
 .btn.accent{background:var(--accent);color:var(--accent-ink)}
+.btn.alt{white-space:nowrap}
+@media(max-width:430px){#resDock{gap:4px;padding:6px}#resDock .btn{padding:11px 15px}}
 .btn svg{width:18px;height:18px}
 .btn:focus-visible,.chip:focus-visible,.icon:focus-visible{outline:3px solid #2e86ab;outline-offset:2px}
 .samples{display:flex;gap:8px;align-items:center;position:relative;flex-wrap:wrap}
@@ -121,6 +132,9 @@ button{font:inherit;color:inherit}
 .paintrow .hint{margin:0;max-width:44ch}
 .btn.big{padding:15px 24px;font-size:1.05rem}
 .btn[disabled]{opacity:.6;cursor:default}
+.far{display:none;justify-content:center;margin-top:14px}
+.far.show{display:flex}
+.far .seg button{padding:9px 26px;font-size:.98rem}
 .seg{display:inline-flex;padding:3px;border-radius:999px;background:rgba(31,27,22,.07)}
 .seg[hidden]{display:none}
 .seg button{appearance:none;border:0;background:transparent;border-radius:999px;padding:7px 14px;font-size:.88rem;cursor:pointer}
@@ -141,7 +155,10 @@ button{font:inherit;color:inherit}
 /* tuning */
 .tune{display:none;margin-top:16px;padding:16px;border-radius:22px;background:var(--card);box-shadow:0 0 0 .5px var(--line),0 8px 24px rgba(60,40,20,.07)}
 .tune.show{display:block}
+.tune summary{cursor:pointer;font-weight:650;list-style-position:inside}
+.tune[open] summary{margin-bottom:14px}
 .row{display:flex;flex-wrap:wrap;gap:6px;align-items:center}
+.painter{justify-content:center}
 .row+.row,.row+.slider,.slider+.slider,.slider+.row{margin-top:12px}
 .label{font-size:.75rem;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);margin-right:4px;min-width:64px}
 .chip{appearance:none;border:0;border-radius:999px;padding:7px 13px;font-size:.88rem;cursor:pointer;background:rgba(31,27,22,.06);color:var(--ink)}
@@ -224,28 +241,21 @@ footer p{margin:6px 0}
         <video id="video" playsinline muted autoplay></video>
         <canvas id="out" width="1080" height="1350" aria-label="Your caricature"></canvas>
 
+        <button class="photochip" id="photoChip" type="button" aria-label="Hold to see your photo" title="Hold to see your photo"><canvas width="160" height="200"></canvas></button>
+
         <div class="layer intro">
-          <div class="art" aria-hidden="true">
-            <svg viewBox="0 0 300 300">
-              <path d="M150 34c58 0 96 46 92 104-3 46-36 104-92 112-56-8-89-66-92-112-4-58 34-104 92-104z" fill="#f6c99d" stroke="#1f1b16" stroke-width="5"/>
-              <path d="M66 112c-8-58 44-92 92-88 54 4 86 40 80 86-18-26-44-38-84-36-40 2-66 14-88 38z" fill="#3b2a20" stroke="#1f1b16" stroke-width="5" stroke-linejoin="round"/>
-              <path d="M98 128q20-16 40 0M164 124q24-20 48 2" stroke="#1f1b16" stroke-width="6" fill="none" stroke-linecap="round"/>
-              <ellipse cx="118" cy="150" rx="15" ry="18" fill="#fff" stroke="#1f1b16" stroke-width="4"/><circle cx="121" cy="153" r="7" fill="#1f1b16"/>
-              <ellipse cx="188" cy="148" rx="22" ry="25" fill="#fff" stroke="#1f1b16" stroke-width="4"/><circle cx="192" cy="152" r="10" fill="#1f1b16"/>
-              <path d="M150 156c-6 22-14 34-4 40 8 4 18 2 22-4" fill="none" stroke="#1f1b16" stroke-width="5" stroke-linecap="round"/>
-              <path d="M96 210q58 52 118-6q-56 22-118 6z" fill="#c63f2c" stroke="#1f1b16" stroke-width="5" stroke-linejoin="round"/>
-              <path d="M110 214q46 18 92-4" stroke="#fff" stroke-width="7" fill="none" stroke-linecap="round"/>
-              <path d="M52 238l-18 18M248 236l20 16M44 150h-22M256 146h22" stroke="#1f1b16" stroke-width="4" stroke-linecap="round"/>
-            </svg>
-          </div>
-          <h1>A face reader that draws.</h1>
-          <p>Take a photo. It measures what makes your face yours against 38,000 real faces and what your expression is signalling, then draws you the way a caricaturist would: the features that set you apart pushed hard, the expression made unmistakable. One more tap has it painted.</p>
+          <figure class="art">
+            <img class="drawn" src="samples/laugh-drawn.jpg" width="720" height="760" alt="A caricature of a laughing man: huge grin, big ears, squeezed eyes">
+            <img class="from" src="samples/laugh.jpg" width="960" height="1200" alt="The photo it was drawn from">
+          </figure>
+          <h1>Take a photo. Get a caricature.</h1>
+          <p>It finds what sets your face apart from 38,000 others, pushes it hard, and draws you from scratch in ink and brush strokes. No filter over your photo.</p>
           <div class="actions">
             <button class="btn accent" id="openCam" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8h3l2-3h6l2 3h3v11H4z"/><circle cx="12" cy="13" r="3.5"/></svg>Open camera</button>
             <label class="btn alt" for="file"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4M7 9l5-5 5 5M4 20h16"/></svg>Upload a photo</label>
           </div>
           <div class="samples" id="samples" hidden><small>or try:</small></div>
-          <p style="font-size:.8rem">Measured on your device. Your photo leaves it only if you ask for a painting.</p>
+          <p style="font-size:.8rem">Drawn on your device. Your photo leaves it only if you ask for a painting.</p>
         </div>
 
         <div class="layer guide" id="guide">
@@ -276,8 +286,15 @@ footer p{margin:6px 0}
         <button class="icon" id="closeCam" type="button" aria-label="Close camera" title="Close camera"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6 6 18"/></svg></button>
       </div>
 
+      <div class="far" id="far" role="group" aria-label="How far to push it">
+        <div class="seg">
+          <button type="button" data-preset="classic">Classic</button>
+          <button type="button" data-preset="wild">Wild</button>
+        </div>
+      </div>
+
       <div class="dock glass" id="resDock">
-        <button class="icon" id="compare" type="button" aria-pressed="false" aria-label="Hold to see the photo without exaggeration" title="Hold: before"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect x="3" y="5" width="18" height="14" rx="3"/></svg></button>
+        <button class="icon" id="compare" type="button" aria-pressed="false" aria-label="Hold to see your photo" title="Hold to see your photo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><rect x="3" y="5" width="18" height="14" rx="3"/></svg></button>
         <button class="icon" id="pushes" type="button" aria-pressed="false" aria-label="Show how each feature was pushed" title="Show the pushes"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19 19 5M19 5h-7M19 5v7"/></svg></button>
         <button class="icon" id="save" type="button" aria-label="Save image" title="Save"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v11M7 10l5 5 5-5M4 20h16"/></svg></button>
         <button class="icon" id="share" type="button" aria-label="Share" title="Share" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V3M7 8l5-5 5 5"/><path d="M5 12v8h14v-8"/></svg></button>
@@ -289,31 +306,26 @@ footer p{margin:6px 0}
           <button type="button" data-show="paint">Painting</button>
           <button type="button" data-show="warp">Drawing</button>
         </div>
-        <p class="hint" id="paintMsg">Sends a small copy of this photo to Cloudflare's AI to paint it. Nothing is stored.</p>
-      </div>
-      <p class="hint" id="resHint" hidden></p>
-
-      <div class="tune" id="tune">
-        <div class="row" role="group" aria-label="Preset">
-          <span class="label">Preset</span>
-          <button class="chip" type="button" data-preset="lab">Lab strength</button>
-          <button class="chip" type="button" data-preset="classic">Classic</button>
-          <button class="chip" type="button" data-preset="wild">Wild</button>
-        </div>
-        <div class="slider"><span>Features</span><input type="range" id="sId" min="1" max="2.6" step="0.05"><output id="oId"></output></div>
-        <div class="slider"><span>Expression</span><input type="range" id="sEx" min="1" max="3" step="0.05"><output id="oEx"></output></div>
-        <div class="slider"><span>Head size</span><input type="range" id="sHead" min="1" max="2" step="0.02"><output id="oHead"></output></div>
-        <div class="row" role="group" aria-label="Painter's style">
-          <span class="label">Painter</span>
+        <div class="row painter" role="group" aria-label="Painter's style">
           <button class="chip" type="button" data-paint-style="painted">Oil paint</button>
           <button class="chip" type="button" data-paint-style="gouache">Gouache</button>
           <button class="chip" type="button" data-paint-style="ink">Ink &amp; wash</button>
           <button class="chip" type="button" data-paint-style="pop">Pop art</button>
         </div>
+        <p class="hint" id="paintMsg">Sends a small copy of this photo to Cloudflare's AI to paint it. Nothing is stored.</p>
+      </div>
+      <p class="hint" id="resHint" hidden></p>
+
+      <details class="tune" id="tune">
+        <summary>Fine-tune it</summary>
+        <div class="slider"><span>Features</span><input type="range" id="sId" min="1" max="2.6" step="0.05"><output id="oId"></output></div>
+        <div class="slider"><span>Expression</span><input type="range" id="sEx" min="1" max="3" step="0.05"><output id="oEx"></output></div>
+        <div class="slider"><span>Head size</span><input type="range" id="sHead" min="1" max="2" step="0.02"><output id="oHead"></output></div>
         <div class="row" role="group" aria-label="Look">
           <span class="label">Look</span>
           <button class="chip" type="button" data-style="5">Drawing</button>
           <button class="chip" type="button" data-style="3">Warped photo</button>
+          <button class="chip" type="button" data-preset="lab" title="The strengths used in studies of photo caricatures">Lab strength</button>
         </div>
         <div class="row" role="group" aria-label="Compared with">
           <span class="label">Norm</span>
@@ -323,7 +335,7 @@ footer p{margin:6px 0}
         <div class="row">
           <label class="switch"><input type="checkbox" id="clarity"> Make the emotion people read unmistakable: push its cues and add the textbook ones</label>
         </div>
-      </div>
+      </details>
     </div>
 
     <section class="insights" id="insights" aria-live="polite"></section>
@@ -348,7 +360,7 @@ footer p{margin:6px 0}
         <p>The average face comes from <b>38,327 real photos in FairFace</b> (ages 10 and up, facing the camera). A regression on those photos learned how each muscle movement shifts the face, so the app can split your photo into <i>face shape</i> and <i>expression</i> and push each one separately.</p></div>
       <div class="card"><h3>From measurements to a drawing</h3>
         <p>The numbers decide what gets exaggerated, and how far. Your three most distinctive features, one per part of the face, are pushed by a share of the feature itself, as an artist would: at Classic up to 50% for the first and 28% for the next two. The expression people read gets its textbook cues (for anger, brows down and together and lips pressed), and the head grows on a smaller body.</p>
-        <p>The drawing takes only colours and light from your photo, never its pixels: ink lines where an artist puts them, flat colour, the light simplified into a few tones. Tap <b>Paint it</b> and FLUX.2 [klein] repaints the same caricature, with your photo as the likeness reference.</p>
+        <p>The drawing is made from scratch: every shape is built from the measured points, with only colours, light, hair and creases noted from your photo and none of its pixels used. The skull, jaw and ears are inked, the skin is laid in soft tones with brush marks over it, and the hair is painted lock by lock along the way it grows. Tap <b>Paint it</b> and FLUX.2 [klein] repaints the same caricature, with your photo as the likeness reference.</p>
         <p>The painting is measured with the same tools: how people would read it, and whether it moved further from the average face <i>along your own direction</i>. That direction is what keeps a caricature recognisable (Benson &amp; Perrett 1991). Photographs tolerate far less: photo caricatures stop looking plausible past about +45% (Anderson &amp; Livingstone 2024), which is why the photo is drawn rather than warped.</p></div>
       <div class="card"><h3>Whose average face?</h3>
         <p>Exaggerating difference from an unbalanced average would mostly exaggerate ethnicity, which is how racist caricature works. FairFace is balanced across seven groups, and this average gives each group and gender equal weight. The app never guesses anyone's race.</p>
@@ -382,8 +394,8 @@ footer p{margin:6px 0}
   </section>
 
   <footer>
-    <p><b>Privacy.</b> Your photo is measured in your browser. It leaves your device only when you tap <b>Paint it</b>: then a 512-pixel copy of the photo and of the measured warp go to Cloudflare Workers AI (FLUX.2 [klein], zero data retention) to be painted, and nothing is stored. "Ask the AI" sends only numbers (the scores shown on this page), never the image.</p>
-    <p><b>Credits.</b> Face landmarks: Google MediaPipe (Apache-2.0). Expression model: HSEmotion / EmotiEffLib <code>enet_b0_8_va_mtl</code> by A. Savchenko (Apache-2.0 code; weights trained on the research-only AffectNet). Average face: FairFace (CC BY 4.0). Runtime: ONNX Runtime Web (MIT). Sample faces were generated with Magnific; they are not real people. Built by <a href="https://vaibhavkumar.is-a.dev/">Vaibhav Kumar</a> · <a href="https://github.com/vaibhavgit9210/caricature">source</a>.</p>
+    <p><b>Privacy.</b> Your photo is measured in your browser. It leaves your device only when you tap <b>Paint it</b>: then a 512-pixel copy of the photo and of the measured warp go to Cloudflare Workers AI (FLUX.2 [klein], zero data retention) to be painted, and nothing is stored. "Ask the AI" sends only numbers (the scores shown on this page), never the image. The face-finding library reports its own usage counts and timings to Google, without any image.</p>
+    <p><b>Credits.</b> Face landmarks, person and hair outlines: Google MediaPipe (Apache-2.0). Expression model: HSEmotion / EmotiEffLib <code>enet_b0_8_va_mtl</code> by A. Savchenko (Apache-2.0 code; weights trained on the research-only AffectNet). Average face: FairFace (CC BY 4.0). Runtime: ONNX Runtime Web (MIT). Sample faces were generated with Magnific; they are not real people. Built by <a href="https://vaibhavkumar.is-a.dev/">Vaibhav Kumar</a> · <a href="https://github.com/vaibhavgit9210/caricature">source</a>.</p>
   </footer>
 </div>
 <input type="file" id="file" accept="image/*" class="sr">

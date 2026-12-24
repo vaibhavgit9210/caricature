@@ -102,7 +102,21 @@ export function buildWarp({ src, dst, imgW, imgH, outW, outH, head = 1.25, gridW
       ctl.push([b, toPhoto(fromOut(b))]);
     }
   }
-  const tps = fitTPS(dedupe(ctl, 0.75), outH);
+  const kept = dedupe(ctl, 0.75);
+  const tps = fitTPS(kept, outH);
+  // The same warp the other way round, photo -> portrait, for shapes traced in the photo (the hair).
+  // Every third pair is enough for hair, and a table of it makes thousands of points cheap.
+  let table = null;
+  const toPortrait = (p) => {
+    const N = 48, M = 0.5;                                       // cells, and the margin around the photo as a share of it
+    if (!table) {
+      const f = fitTPS(dedupe(kept.filter((_, i) => i % 3 === 0).map(([q, s]) => [s, q]), 0.75), outH);
+      table = Array.from({ length: (N + 1) ** 2 }, (_, i) => f(((i % (N + 1)) / N * (1 + 2 * M) - M) * imgW, (Math.floor(i / (N + 1)) / N * (1 + 2 * M) - M) * imgH));
+    }
+    const x = Math.min(N - 1e-6, Math.max(0, ((p[0] / imgW + M) / (1 + 2 * M)) * N)), y = Math.min(N - 1e-6, Math.max(0, ((p[1] / imgH + M) / (1 + 2 * M)) * N));
+    const i = Math.floor(x), j = Math.floor(y), u = x - i, v = y - j, a = table[j * (N + 1) + i], b = table[j * (N + 1) + i + 1], c = table[(j + 1) * (N + 1) + i], d = table[(j + 1) * (N + 1) + i + 1];
+    return [0, 1].map((k) => (a[k] * (1 - u) + b[k] * u) * (1 - v) + (c[k] * (1 - u) + d[k] * u) * v);
+  };
 
   // Grid: positions in output pixels, uv in the photo (0..1, may fall outside).
   const nv = (gridW + 1) * (gridH + 1);
@@ -125,7 +139,7 @@ export function buildWarp({ src, dst, imgW, imgH, outW, outH, head = 1.25, gridW
     }
   }
   return {
-    pos, uv, idx, outW, outH,
+    pos, uv, idx, outW, outH, toPortrait,
     // Landmarks in the output, before and after the face changes (both with the head scaling).
     outBefore: src.map((p) => toOut(H(p))),
     outAfter: dst.map((p) => toOut(H(p))),
